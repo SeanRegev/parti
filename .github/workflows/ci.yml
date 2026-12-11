@@ -1,7 +1,16 @@
 name: CI
 
+# Every push to dev (and every pull request into dev) is built and tested on macOS and Windows.
 on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:

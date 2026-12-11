@@ -1,0 +1,61 @@
+# Every merge to main publishes a new Parti version on GitHub Releases:
+# a Mac download (.dmg, Apple silicon and Intel in one) and a Windows installer.
+# The version number comes from src-tauri/tauri.conf.json; raise it before merging to main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            os: macos-latest
+            args: --target universal-apple-darwin
+          - name: Windows
+            os: windows-latest
+            args: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build and attach to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: cargo tauri
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: Parti __VERSION__
+          releaseBody: |
+            Download Parti:
+            - Mac: the .dmg file. The first time, right-click Parti and choose Open (it isn't signed by Apple yet).
+            - Windows: the -setup.exe file. If Windows says it protected your PC, click More info, then Run anyway.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
