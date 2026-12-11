@@ -15,6 +15,8 @@ pub const SERVER_NAME: &str = "arch-apps";
 const MODULE: &str = "arch_apps_mcp.server";
 /// Hook events the app registers (its status and, later, approvals).
 pub const HOOK_EVENTS: [&str; 4] = ["SessionStart", "PreToolUse", "Notification", "Stop"];
+/// The Windows hook launcher, written into the app's data dir.
+pub const LAUNCHER_NAME: &str = "archapp-hook.ps1";
 /// Programs Windows can only start through `cmd /c` (loadout.js WIN_SHIMS).
 const WIN_SHIMS: [&str; 5] = ["npx", "npm", "pnpm", "yarn", "uvx"];
 
@@ -72,18 +74,65 @@ pub fn write_mcp_config(
     Ok(file)
 }
 
-/// Writes `<dir>/settings.json`: the hook events the app needs, each running `<hook_exe> hook <Event>`
-/// (the app's own binary, a native program, so no launcher script is needed), and the relay address and
-/// token as the session's environment. Passed to `claude --settings`.
-pub fn write_settings(dir: &Path, hook_exe: &Path, url: &str, token: &str) -> io::Result<PathBuf> {
+/// The file a hook runs, returned as the path to pass to `write_settings`. On Windows it is a
+/// PowerShell launcher written into `dir` that forwards the event name and the payload to the app's
+/// binary. Elsewhere the app's binary is the hook itself.
+///
+/// Why PowerShell and not a `.cmd`: Claude runs hook commands with Git Bash when it finds one and with
+/// PowerShell when it does not. A `.cmd` needs `cmd /c`, and Git Bash rewrites that `/c` switch (so the
+/// command fails under bash), while `//c` fails under PowerShell. `powershell -File` is spelled the same
+/// in both shells, and cmd runs it too.
+pub fn write_launcher(dir: &Path, hook_exe: &Path) -> io::Result<PathBuf> {
+    if !cfg!(windows) {
+        return Ok(hook_exe.to_path_buf());
+    }
     fs::create_dir_all(dir)?;
-    let program = shell_quote(&hook_exe.display().to_string().replace('\\', "/"));
+    let file = dir.join(LAUNCHER_NAME);
+    // A byte order mark so Windows PowerShell 5.1 reads non-ASCII paths (a Hebrew user name) correctly.
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(launcher_text(hook_exe).as_bytes());
+    fs::write(&file, bytes)?;
+    Ok(file)
+}
+
+/// The PowerShell launcher: runs the app's binary with `hook` and the event name it was given.
+/// Standard input (the payload) and standard output (the app's answer) pass straight through.
+pub fn launcher_text(hook_exe: &Path) -> String {
+    let exe = hook_exe
+        .display()
+        .to_string()
+        .replace('\\', "/")
+        .replace('\'', "''");
+    format!(
+        "# Written by the Architect app. Claude runs this for each hook: the event name is the argument.\r\n\
+         & '{exe}' hook $args[0]\r\n"
+    )
+}
+
+/// The command Claude runs for one hook event. Windows: `powershell -File <launcher> <Event>`, which runs
+/// the same way under Git Bash, PowerShell and cmd, and handles paths with spaces. Elsewhere: the app's
+/// binary, double-quoted for `sh`, then `hook <Event>`.
+pub fn hook_command(hook: &Path, event: &str, windows: bool) -> String {
+    let path = hook.display().to_string().replace('\\', "/");
+    if windows {
+        format!(
+            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{path}\" {event}"
+        )
+    } else {
+        format!("{} hook {event}", shell_quote(&path))
+    }
+}
+
+/// Writes `<dir>/settings.json`: the hook events the app needs, each running `hook` (see `hook_command`),
+/// and the relay address and token as the session's environment. Passed to `claude --settings`.
+pub fn write_settings(dir: &Path, hook: &Path, url: &str, token: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let mut hooks = Map::new();
     for event in HOOK_EVENTS {
         let mut group = json!({
             "hooks": [{
                 "type": "command",
-                "command": format!("{program} hook {event}"),
+                "command": hook_command(hook, event, cfg!(windows)),
             }]
         });
         if event == "PreToolUse" {
@@ -221,7 +270,63 @@ mod tests {
         let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()
             .expect("command");
-        assert_eq!(command, "\"C:/app/architect-app.exe\" hook Stop");
+        if cfg!(windows) {
+            assert_eq!(
+                command,
+                "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/app/architect-app.exe\" Stop",
+                "Windows hooks go through the PowerShell launcher form"
+            );
+        } else {
+            assert_eq!(command, "\"C:/app/architect-app.exe\" hook Stop");
+        }
+    }
+
+    #[test]
+    fn hook_command_windows_form_is_one_spelling_for_every_shell() {
+        let command = hook_command(
+            Path::new("C:/Users/Sean Regev/AppData/Roaming/architect-app/archapp-hook.ps1"),
+            "PreToolUse",
+            true,
+        );
+        assert_eq!(
+            command,
+            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/Users/Sean Regev/AppData/Roaming/architect-app/archapp-hook.ps1\" PreToolUse"
+        );
+        assert!(
+            !command.contains("cmd"),
+            "no cmd /c: Git Bash rewrites its /c switch"
+        );
+    }
+
+    #[test]
+    fn hook_command_posix_form_quotes_the_program() {
+        assert_eq!(
+            hook_command(Path::new("/opt/My App/architect-app"), "Stop", false),
+            "\"/opt/My App/architect-app\" hook Stop"
+        );
+    }
+
+    #[test]
+    fn launcher_forwards_event_and_payload_with_quotes_escaped() {
+        let text = launcher_text(Path::new("C:/Users/Sean's Dir/architect-app.exe"));
+        assert!(text.contains("& 'C:/Users/Sean''s Dir/architect-app.exe' hook $args[0]"));
+        assert!(text.starts_with("# Written by the Architect app."));
+    }
+
+    #[test]
+    fn write_launcher_writes_a_bom_file_on_windows_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let exe = Path::new("C:/app/architect-app.exe");
+        let file = write_launcher(dir.path(), exe).expect("write");
+        if cfg!(windows) {
+            assert_eq!(file, dir.path().join(LAUNCHER_NAME));
+            let bytes = fs::read(&file).expect("read launcher");
+            assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF], "byte order mark first");
+            assert!(String::from_utf8_lossy(&bytes[3..]).contains("hook $args[0]"));
+        } else {
+            assert_eq!(file, exe, "elsewhere the app's binary is the hook");
+            assert!(!dir.path().join(LAUNCHER_NAME).exists());
+        }
     }
 
     #[test]

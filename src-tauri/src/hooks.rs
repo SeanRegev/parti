@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -39,6 +40,7 @@ pub struct HookServer {
     pub url: String,
     pub token: String,
     board: Board,
+    received: Arc<AtomicUsize>,
 }
 
 impl HookServer {
@@ -53,25 +55,34 @@ impl HookServer {
             uuid::Uuid::new_v4().simple()
         );
         let board: Board = Arc::new(Mutex::new(HashMap::new()));
+        let received = Arc::new(AtomicUsize::new(0));
         let accept_token = token.clone();
         let accept_board = Arc::clone(&board);
+        let accept_received = Arc::clone(&received);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let token = accept_token.clone();
                 let board = Arc::clone(&accept_board);
-                thread::spawn(move || handle(stream, &token, &board));
+                let received = Arc::clone(&accept_received);
+                thread::spawn(move || handle(stream, &token, &board, &received));
             }
         });
         HookServer {
             url: format!("http://127.0.0.1:{port}/hook"),
             token,
             board,
+            received,
         }
     }
 
     /// The status light of one session. A session no hook has reported yet is idle.
     pub fn status(&self, session: &str) -> Status {
         status_of(&self.board, session)
+    }
+
+    /// How many hook requests with the right token the server has accepted. A real round-trip counts here.
+    pub fn hooks_received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
     }
 
     /// The board the chat sessions write into (the reader thread reports the process's exit).
@@ -142,7 +153,7 @@ impl Request {
     }
 }
 
-fn handle(mut stream: TcpStream, token: &str, board: &Board) {
+fn handle(mut stream: TcpStream, token: &str, board: &Board, received: &AtomicUsize) {
     let _ = stream.set_read_timeout(Some(SERVER_TIMEOUT));
     let Some(request) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "");
@@ -154,6 +165,7 @@ fn handle(mut stream: TcpStream, token: &str, board: &Board) {
     if !same_secret(given, token) {
         return respond(&mut stream, "401 Unauthorized", "");
     }
+    received.fetch_add(1, Ordering::SeqCst);
     let event = request.header("x-archapp-event").unwrap_or("");
     let payload: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
     let session = payload
@@ -480,6 +492,7 @@ mod tests {
             "PreToolUse",
             r#"{"session_id":"r1"}"#,
         );
+        assert_eq!(server.hooks_received(), 1, "the accepted hook is counted");
         assert_eq!(answer, "");
         assert_eq!(server.status("r1"), Status::Working);
     }

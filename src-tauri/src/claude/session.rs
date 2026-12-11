@@ -8,7 +8,7 @@
 use super::events::{parse_events, ChatEvent};
 use super::locate::find_claude;
 use crate::hooks::{set_status, HookServer, Status};
-use crate::mcp_config::{write_mcp_config, write_settings};
+use crate::mcp_config::{write_launcher, write_mcp_config, write_settings};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -159,10 +159,11 @@ impl Session {
             ("PYTHONUTF8".to_string(), "1".to_string()),
         ];
         let dir = launch.data_dir.join("sessions").join(&id);
-        let spawned = write_mcp_config(&dir, &launch.python, &python_env)
-            .and_then(|mcp| {
-                write_settings(&dir, &launch.hook_exe, &server.url, &server.token)
-                    .map(|settings| (mcp, settings))
+        let spawned = write_launcher(&launch.data_dir, &launch.hook_exe)
+            .and_then(|hook| {
+                let mcp = write_mcp_config(&dir, &launch.python, &python_env)?;
+                let settings = write_settings(&dir, &hook, &server.url, &server.token)?;
+                Ok((mcp, settings))
             })
             .and_then(|(mcp, settings)| {
                 let args = session_args(&id, opts.resume, &mcp, &settings);

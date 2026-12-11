@@ -14,8 +14,6 @@
 
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
 fn main() {
@@ -161,12 +159,22 @@ fn run_hooks(settings: &Value, event: &str, payload: Value) {
     }
 }
 
+/// Git for Windows' bash, the shell Claude prefers on Windows when it is installed.
+const GIT_BASH: &str = "C:/Program Files/Git/bin/bash.exe";
+
+/// Runs a hook command the way Claude does: Git Bash on Windows when it is installed, otherwise
+/// PowerShell (a machine without Git); `sh` elsewhere.
 fn shell(command: &str) -> Command {
     if cfg!(windows) {
-        // raw_arg keeps the command's own quotes as cmd.exe expects them.
-        let mut cmd = Command::new("cmd");
-        cmd.raw_arg(format!("/C {command}"));
-        cmd
+        if std::path::Path::new(GIT_BASH).is_file() {
+            let mut cmd = Command::new(GIT_BASH);
+            cmd.arg("-c").arg(command);
+            cmd
+        } else {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+            cmd
+        }
     } else {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command);
