@@ -2,10 +2,10 @@
 //! turn, so it is ignored by default and never runs in CI. Run by hand:
 //! `cargo test --test real_claude -- --ignored --nocapture`
 
-use architect_app_lib::claude::events::ChatEvent;
-use architect_app_lib::claude::locate::find_claude;
-use architect_app_lib::claude::session::{Launch, Session, SessionOptions};
-use architect_app_lib::hooks::{HookServer, Status};
+use parti_lib::claude::events::ChatEvent;
+use parti_lib::claude::locate::find_claude;
+use parti_lib::claude::session::{Launch, Session, SessionOptions};
+use parti_lib::hooks::{HookServer, Status};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -23,7 +23,7 @@ fn real_claude_hooks_reach_the_app() {
         // No arch-apps server in this check: the Python path does not exist, so that connection fails.
         python: PathBuf::from("no-python-for-this-check"),
         data_dir: dir.path().join("my data dir"),
-        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_architect-app")),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
         // The haiku model for this turn (the chat options do not pick a model yet).
         extra_env: vec![("ANTHROPIC_MODEL".to_string(), "haiku".to_string())],
     };
@@ -87,8 +87,8 @@ fn real_claude_hooks_reach_the_app() {
 #[test]
 #[ignore = "uses the real claude, the claude.ai sign-in and the arch-apps server; run by hand with --ignored"]
 fn real_claude_deny_and_allow() {
-    use architect_app_lib::claude::events::ChatEvent;
-    use architect_app_lib::hooks::Decision;
+    use parti_lib::claude::events::ChatEvent;
+    use parti_lib::hooks::Decision;
     use std::sync::mpsc;
 
     let answer_allow = std::env::var("ARCHAPP_REAL_ANSWER").unwrap_or_default() == "allow";
@@ -103,7 +103,7 @@ fn real_claude_deny_and_allow() {
         claude,
         python: PathBuf::from(python),
         data_dir: dir.path().join("my data dir"),
-        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_architect-app")),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
         extra_env: vec![
             ("ANTHROPIC_MODEL".to_string(), "haiku".to_string()),
             ("PYTHONPATH".to_string(), src),

@@ -78,9 +78,9 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 /// `chat:event`, `chat:status` and `chat:ask`.
 #[cfg(not(test))]
 mod chat {
-    use architect_app_lib::claude::events::ChatEvent;
-    use architect_app_lib::claude::session::{app_data_dir, Session, SessionOptions};
-    use architect_app_lib::hooks::{status_of, AskRequest, Board, Decision, HookServer, Status};
+    use parti_lib::claude::events::ChatEvent;
+    use parti_lib::claude::session::{app_data_dir, Session, SessionOptions};
+    use parti_lib::hooks::{status_of, AskRequest, Board, Decision, HookServer, Status};
     use std::path::PathBuf;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::sync::Mutex;
@@ -222,7 +222,7 @@ mod chat {
 
 #[cfg(not(test))]
 fn main() {
-    // Claude runs `architect-app hook <event>` for each hook. That is a short relay, not a second app:
+    // Claude runs `parti hook <event>` for each hook. That is a short relay, not a second app:
     // it must never open a window or reach the single-instance rule.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("hook") {
@@ -231,7 +231,7 @@ fn main() {
     }
     chat::install(with_single_instance(Builder::default()))
         .run(tauri::generate_context!())
-        .expect("the Architect app failed to start");
+        .expect("Parti failed to start");
 }
 
 /// The payload comes on stdin; what the app answers is printed for Claude (nothing for now).
@@ -242,7 +242,7 @@ fn run_hook(event: &str) {
     let _ = std::io::stdin().read_to_string(&mut payload);
     let url = std::env::var("ARCHAPP_URL").unwrap_or_default();
     let token = std::env::var("ARCHAPP_TOKEN").unwrap_or_default();
-    let answer = architect_app_lib::hooks::relay(&url, &token, event, &payload);
+    let answer = parti_lib::hooks::relay(&url, &token, event, &payload);
     print!("{answer}");
     let _ = std::io::stdout().flush();
 }

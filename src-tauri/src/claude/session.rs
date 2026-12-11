@@ -68,7 +68,7 @@ impl Launch {
             claude: find_claude().unwrap_or_else(|| PathBuf::from("claude")),
             python,
             data_dir: app_data_dir(),
-            hook_exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("architect-app")),
+            hook_exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("parti")),
             extra_env: Vec::new(),
         }
     }
@@ -94,7 +94,7 @@ pub fn app_data_dir() -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local").join("share"))
     };
-    base.join("architect-app")
+    base.join("Parti")
 }
 
 /// The arguments of one `claude` process for a chat. `resume` continues an earlier session id.
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn app_data_dir_is_named_for_the_app() {
         let dir = app_data_dir();
-        assert!(dir.ends_with("architect-app"));
+        assert!(dir.ends_with("Parti"));
         assert!(!dir.to_string_lossy().contains(".claude"));
     }
 

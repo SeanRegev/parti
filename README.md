@@ -1,11 +1,14 @@
-# Architect App
+# Parti
 
-A desktop app for architects. It runs the user's own Claude Code and connects it to
+Parti: the AI studio app for architects. Repository: https://github.com/SeanRegev/parti
+
+It runs the user's own Claude Code and connects it to
 the architecture apps (AutoCAD, Rhino, Revit, Illustrator, InDesign, Photoshop) through
 the `arch-apps` connection.
 
 - Built with Tauri 2: Rust core in `src-tauri/`, plain HTML and JavaScript screens in `ui/`.
-- Runs on macOS and Windows; CI runs both.
+- Runs on macOS and Windows. GitHub Actions is manual-only for now (account billing blocks
+  runs); the local Windows tests are the gate.
 - The app never asks for the Claude login and never calls Anthropic's API directly.
 
 ## Develop

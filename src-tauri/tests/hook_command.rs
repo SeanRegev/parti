@@ -1,8 +1,8 @@
 //! The hook command written into the settings file, run the way Claude runs it: on Windows under
 //! PowerShell, cmd and (when installed) Git Bash; elsewhere under sh. The folder name has a space on purpose.
 
-use architect_app_lib::hooks::{HookServer, Status};
-use architect_app_lib::mcp_config::{write_launcher, write_settings};
+use parti_lib::hooks::{HookServer, Status};
+use parti_lib::mcp_config::{write_launcher, write_settings};
 use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
@@ -13,8 +13,7 @@ use std::process::{Command, Stdio};
 fn written_settings(server: &HookServer) -> (tempfile::TempDir, Value) {
     let dir = tempfile::tempdir().expect("temp dir");
     let data = dir.path().join("my data dir");
-    let launcher =
-        write_launcher(&data, Path::new(env!("CARGO_BIN_EXE_architect-app"))).expect("launcher");
+    let launcher = write_launcher(&data, Path::new(env!("CARGO_BIN_EXE_parti"))).expect("launcher");
     let file = write_settings(&data, &launcher, &server.url, &server.token).expect("settings");
     let text = std::fs::read_to_string(file).expect("read settings");
     (dir, serde_json::from_str(&text).expect("settings json"))

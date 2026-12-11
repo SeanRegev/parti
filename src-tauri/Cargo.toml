@@ -1,16 +1,16 @@
 [package]
-name = "architect-app"
+name = "parti"
 version = "0.1.0"
-description = "Architect app: your own Claude Code, connected to the architecture apps"
+description = "Parti: the AI studio app for architects"
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "architect_app_lib"
+name = "parti_lib"
 path = "src/lib.rs"
 
 [[bin]]
-name = "architect-app"
+name = "parti"
 path = "src/main.rs"
 
 [[bin]]

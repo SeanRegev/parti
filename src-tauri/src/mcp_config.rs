@@ -16,7 +16,7 @@ const MODULE: &str = "arch_apps_mcp.server";
 /// Hook events the app registers (its status and, later, approvals).
 pub const HOOK_EVENTS: [&str; 4] = ["SessionStart", "PreToolUse", "Notification", "Stop"];
 /// The Windows hook launcher, written into the app's data dir.
-pub const LAUNCHER_NAME: &str = "archapp-hook.ps1";
+pub const LAUNCHER_NAME: &str = "parti-hook.ps1";
 /// How long Claude waits for the PreToolUse hook: longer than the app's wait for an answer.
 pub const PRE_TOOL_HOOK_SECONDS: u64 = 660;
 /// Programs Windows can only start through `cmd /c` (loadout.js WIN_SHIMS).
@@ -106,7 +106,7 @@ pub fn launcher_text(hook_exe: &Path) -> String {
         .replace('\\', "/")
         .replace('\'', "''");
     format!(
-        "# Written by the Architect app. Claude runs this for each hook: the event name is the argument.\r\n\
+        "# Written by Parti. Claude runs this for each hook: the event name is the argument.\r\n\
          & '{exe}' hook $args[0]\r\n"
     )
 }
@@ -228,7 +228,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = write_settings(
             dir.path(),
-            Path::new("C:/app/architect-app.exe"),
+            Path::new("C:/app/parti.exe"),
             "http://127.0.0.1:1/hook",
             "t",
         )
@@ -250,7 +250,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = write_settings(
             dir.path(),
-            Path::new("C:/app/architect-app.exe"),
+            Path::new("C:/app/parti.exe"),
             "http://127.0.0.1:1/hook",
             "tok",
         )
@@ -283,24 +283,24 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(
                 command,
-                "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/app/architect-app.exe\" Stop",
+                "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/app/parti.exe\" Stop",
                 "Windows hooks go through the PowerShell launcher form"
             );
         } else {
-            assert_eq!(command, "\"C:/app/architect-app.exe\" hook Stop");
+            assert_eq!(command, "\"C:/app/parti.exe\" hook Stop");
         }
     }
 
     #[test]
     fn hook_command_windows_form_is_one_spelling_for_every_shell() {
         let command = hook_command(
-            Path::new("C:/Users/Sean Regev/AppData/Roaming/architect-app/archapp-hook.ps1"),
+            Path::new("C:/Users/Sean Regev/AppData/Roaming/Parti/parti-hook.ps1"),
             "PreToolUse",
             true,
         );
         assert_eq!(
             command,
-            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/Users/Sean Regev/AppData/Roaming/architect-app/archapp-hook.ps1\" PreToolUse"
+            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/Users/Sean Regev/AppData/Roaming/Parti/parti-hook.ps1\" PreToolUse"
         );
         assert!(
             !command.contains("cmd"),
@@ -311,22 +311,22 @@ mod tests {
     #[test]
     fn hook_command_posix_form_quotes_the_program() {
         assert_eq!(
-            hook_command(Path::new("/opt/My App/architect-app"), "Stop", false),
-            "\"/opt/My App/architect-app\" hook Stop"
+            hook_command(Path::new("/opt/My App/parti"), "Stop", false),
+            "\"/opt/My App/parti\" hook Stop"
         );
     }
 
     #[test]
     fn launcher_forwards_event_and_payload_with_quotes_escaped() {
-        let text = launcher_text(Path::new("C:/Users/Sean's Dir/architect-app.exe"));
-        assert!(text.contains("& 'C:/Users/Sean''s Dir/architect-app.exe' hook $args[0]"));
-        assert!(text.starts_with("# Written by the Architect app."));
+        let text = launcher_text(Path::new("C:/Users/Sean's Dir/parti.exe"));
+        assert!(text.contains("& 'C:/Users/Sean''s Dir/parti.exe' hook $args[0]"));
+        assert!(text.starts_with("# Written by Parti."));
     }
 
     #[test]
     fn write_launcher_writes_a_bom_file_on_windows_only() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let exe = Path::new("C:/app/architect-app.exe");
+        let exe = Path::new("C:/app/parti.exe");
         let file = write_launcher(dir.path(), exe).expect("write");
         if cfg!(windows) {
             assert_eq!(file, dir.path().join(LAUNCHER_NAME));

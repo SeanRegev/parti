@@ -1,5 +1,5 @@
 {
-  "name": "architect-app-ui-tests",
+  "name": "parti-ui-tests",
   "version": "0.1.0",
   "private": true,
   "description": "Browser tests for the ui/ screens, run against a fake event feed",

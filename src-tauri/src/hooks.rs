@@ -1,4 +1,4 @@
-//! The local hook server. Claude's hooks (run by the app's own binary, `architect-app hook <event>`)
+//! The local hook server. Claude's hooks (run by the app's own binary, `parti hook <event>`)
 //! POST each event here; the server turns them into a status per session: working, needs you, idle
 //! (done) or exited. Only requests with the session's token are accepted. Status rules follow
 //! CC-Dashboard `packages/core/src/status.js` (`applyEvent`, `isIdleReminder`).
@@ -463,7 +463,7 @@ fn read_request(stream: &mut impl Read) -> Option<Request> {
     })
 }
 
-/// What the `architect-app hook <event>` process does: POSTs the payload to the app and returns the
+/// What the `parti hook <event>` process does: POSTs the payload to the app and returns the
 /// app's answer for Claude (empty for now). Never fails: if the app cannot be reached, the answer is
 /// empty, so Claude carries on as if there were no hook.
 pub fn relay(url: &str, token: &str, event: &str, payload: &str) -> String {

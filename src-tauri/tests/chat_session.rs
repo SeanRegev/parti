@@ -1,11 +1,9 @@
-//! A chat against the stand-in `claude`, with the real hook relay (`architect-app hook`) and the real
+//! A chat against the stand-in `claude`, with the real hook relay (`parti hook`) and the real
 //! hook server. Launch settings are passed in, so no test changes the real environment.
 
-use architect_app_lib::claude::events::ChatEvent;
-use architect_app_lib::claude::session::{
-    session_args, Launch, Session, SessionOptions, DISALLOWED_TOOLS,
-};
-use architect_app_lib::hooks::{pre_tool_answer, AskRequest, Decision, HookServer, Status};
+use parti_lib::claude::events::ChatEvent;
+use parti_lib::claude::session::{session_args, Launch, Session, SessionOptions, DISALLOWED_TOOLS};
+use parti_lib::hooks::{pre_tool_answer, AskRequest, Decision, HookServer, Status};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -49,7 +47,7 @@ fn rig(script: &str, extra_env: &[(&str, &str)]) -> Rig {
         claude: PathBuf::from(env!("CARGO_BIN_EXE_fake_claude")),
         python: PathBuf::from("python"),
         data_dir: dir.path().join("data"),
-        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_architect-app")),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
         extra_env: env,
     };
     Rig {
@@ -298,7 +296,7 @@ fn start_with_missing_program_reports_exited() {
         claude: rig.dir.path().join("no-such-claude.exe"),
         python: PathBuf::from("python"),
         data_dir: rig.dir.path().join("data"),
-        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_architect-app")),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
         extra_env: Vec::new(),
     };
     let id = Uuid::new_v4();
@@ -320,7 +318,7 @@ fn start_with_unwritable_data_dir_reports_exited() {
         claude: PathBuf::from(env!("CARGO_BIN_EXE_fake_claude")),
         python: PathBuf::from("python"),
         data_dir: blocker,
-        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_architect-app")),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
         extra_env: Vec::new(),
     };
     let id = Uuid::new_v4();
@@ -331,9 +329,9 @@ fn start_with_unwritable_data_dir_reports_exited() {
 
 #[test]
 fn hook_relay_binary_reaches_the_server() {
-    // The real `architect-app hook` process: payload on stdin, token and address from the environment.
+    // The real `parti hook` process: payload on stdin, token and address from the environment.
     let server = HookServer::start();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_architect-app"))
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_parti"))
         .args(["hook", "PreToolUse"])
         .env("ARCHAPP_URL", &server.url)
         .env("ARCHAPP_TOKEN", &server.token)

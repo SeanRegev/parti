@@ -1,6 +1,6 @@
 //! The stand-in speaks stream-json: init, scripted turns, hooks from --settings.
 
-use architect_app_lib::claude::events::{parse_line, ChatEvent};
+use parti_lib::claude::events::{parse_line, ChatEvent};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 

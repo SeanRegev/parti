@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Architect App",
+  "productName": "Parti",
   "version": "0.1.0",
-  "identifier": "ai.architectapp.desktop",
+  "identifier": "app.parti.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Architect App",
+        "title": "Parti",
         "width": 1100,
         "height": 760,
         "minWidth": 720,
