@@ -48,7 +48,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Tests with coverage (Rust core gate: 90% lines, main.rs glue excluded)
+      - name: "Tests with coverage (Rust core gate: 90% lines, main.rs glue excluded)"
         run: cargo llvm-cov --all-targets --ignore-filename-regex "main\.rs" --fail-under-lines 90
 
       - name: Build app without installer
