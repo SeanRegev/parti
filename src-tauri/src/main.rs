@@ -8,7 +8,7 @@ use tauri::{AppHandle, Builder, Manager, Runtime, WebviewWindow};
 /// Label of the one window the app has.
 pub const MAIN_WINDOW: &str = "main";
 
-/// The three window calls that bring the main window to the front.
+/// The three window calls that bring a window to the front.
 pub trait MainWindowControl {
     fn unminimize(&self);
     fn show(&self);
@@ -39,6 +39,19 @@ impl<T: MainWindowControl> MainWindowControl for &T {
     }
 }
 
+/// Where the main window is looked up. The real app uses `AppHandle`; tests use a fake.
+pub trait MainWindowSource {
+    type Window: MainWindowControl;
+    fn main_window(&self) -> Option<Self::Window>;
+}
+
+impl<R: Runtime> MainWindowSource for AppHandle<R> {
+    type Window = WebviewWindow<R>;
+    fn main_window(&self) -> Option<WebviewWindow<R>> {
+        self.get_webview_window(MAIN_WINDOW)
+    }
+}
+
 /// Unminimizes, shows and focuses the window, in that order.
 pub fn bring_to_front(window: &impl MainWindowControl) {
     window.unminimize();
@@ -46,31 +59,19 @@ pub fn bring_to_front(window: &impl MainWindowControl) {
     window.set_focus();
 }
 
-/// Finds the window with `find` and brings it to the front. Returns `false` if it is missing.
-pub fn focus_with<W: MainWindowControl>(find: impl FnOnce() -> Option<W>) -> bool {
-    match find() {
-        Some(window) => {
-            bring_to_front(&window);
-            true
-        }
-        None => false,
+/// The single-instance callback: a second launch focuses the first window
+/// instead of starting another app (and another `claude` process).
+pub fn on_second_instance<A: MainWindowSource>(app: &A, _argv: Vec<String>, _cwd: String) {
+    if let Some(window) = app.main_window() {
+        bring_to_front(&window);
     }
 }
 
-/// Brings the main window to the front. Returns `false` if it does not exist.
-pub fn focus_main<R: Runtime>(app: &AppHandle<R>) -> bool {
-    focus_with(|| app.get_webview_window(MAIN_WINDOW))
-}
-
-/// The single-instance callback: a second launch focuses the first window.
-pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, _argv: Vec<String>, _cwd: String) {
-    focus_main(app);
-}
-
-/// Registers the single-instance rule: a second launch focuses the first window
-/// instead of starting another app (and another `claude` process).
+/// Registers the single-instance rule with `on_second_instance`.
 pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder.plugin(tauri_plugin_single_instance::init(on_second_instance))
+    builder.plugin(tauri_plugin_single_instance::init(
+        on_second_instance::<AppHandle<R>>,
+    ))
 }
 
 #[cfg(not(test))]
@@ -84,11 +85,12 @@ fn main() {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::rc::Rc;
 
-    /// Records the calls made on it, in order.
-    #[derive(Default)]
+    /// Records the calls made on it, in order. Clones share the same record.
+    #[derive(Clone, Default)]
     struct Recorder {
-        calls: RefCell<Vec<&'static str>>,
+        calls: Rc<RefCell<Vec<&'static str>>>,
     }
 
     impl MainWindowControl for Recorder {
@@ -103,10 +105,25 @@ mod tests {
         }
     }
 
+    /// Stands in for the app: has a main window or not.
+    struct FakeApp {
+        window: Option<Recorder>,
+    }
+
+    impl MainWindowSource for FakeApp {
+        type Window = Recorder;
+        fn main_window(&self) -> Option<Recorder> {
+            self.window.clone()
+        }
+    }
+
     #[test]
     fn second_instance_focuses_first() {
         let window = Recorder::default();
-        assert!(focus_with(|| Some(&window)));
+        let app = FakeApp {
+            window: Some(window.clone()),
+        };
+        on_second_instance(&app, vec!["archapp".to_string()], String::new());
         assert_eq!(
             *window.calls.borrow(),
             vec!["unminimize", "show", "set_focus"],
@@ -115,12 +132,13 @@ mod tests {
     }
 
     #[test]
-    fn focus_reports_missing_window() {
-        assert!(!focus_with::<Recorder>(|| None));
+    fn second_instance_without_window_does_nothing() {
+        let app = FakeApp { window: None };
+        on_second_instance(&app, Vec::new(), String::new());
     }
 
     #[test]
-    fn second_instance_callback_focuses_mock_window() {
+    fn second_instance_focuses_mock_window() {
         let app = with_single_instance(tauri::test::mock_builder())
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("app builds with the single-instance rule");
@@ -132,6 +150,6 @@ mod tests {
         .build()
         .expect("main window");
         on_second_instance(app.handle(), Vec::new(), String::new());
-        assert!(focus_main(app.handle()));
+        assert!(app.handle().main_window().is_some());
     }
 }
