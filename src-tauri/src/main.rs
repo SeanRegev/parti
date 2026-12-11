@@ -76,9 +76,29 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 
 #[cfg(not(test))]
 fn main() {
+    // Claude runs `architect-app hook <event>` for each hook. That is a short relay, not a second app:
+    // it must never open a window or reach the single-instance rule.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("hook") {
+        run_hook(args.get(2).map(String::as_str).unwrap_or(""));
+        return;
+    }
     with_single_instance(Builder::default())
         .run(tauri::generate_context!())
         .expect("the Architect app failed to start");
+}
+
+/// The payload comes on stdin; what the app answers is printed for Claude (nothing for now).
+#[cfg(not(test))]
+fn run_hook(event: &str) {
+    use std::io::{Read, Write};
+    let mut payload = String::new();
+    let _ = std::io::stdin().read_to_string(&mut payload);
+    let url = std::env::var("ARCHAPP_URL").unwrap_or_default();
+    let token = std::env::var("ARCHAPP_TOKEN").unwrap_or_default();
+    let answer = architect_app_lib::hooks::relay(&url, &token, event, &payload);
+    print!("{answer}");
+    let _ = std::io::stdout().flush();
 }
 
 #[cfg(test)]
