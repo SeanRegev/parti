@@ -187,3 +187,29 @@ textarea:focus-visible {
   color: #fff;
   min-width: 72px;
 }
+
+/* Apps panel (status.js): lights come from parti-tokens.css (.p-light). The icon inside the
+   light is drawn here; the word beside it is always there. */
+.apps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--p-space-2);
+}
+.app-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--p-space-2);
+  padding: var(--p-space-2) var(--p-space-3);
+  background: var(--p-bg-raised);
+  border: var(--p-hair) solid var(--p-line);
+  border-radius: var(--p-radius-md);
+  font-size: var(--p-text-md);
+}
+.app-row[data-state="closed"],
+.app-row[data-state="missing"] { background: var(--p-bg-muted); }
+.app-name { font-family: var(--p-font-latin); font-weight: var(--p-weight-bold); }
+.app-word { color: var(--p-ink-2); font-size: var(--p-text-sm); flex: 1; }
+.app-detail { flex-basis: 100%; color: var(--p-ink-2); font-size: var(--p-text-sm); overflow-wrap: anywhere; }
+.p-light[data-state="connected"]::before { content: "\2713"; color: var(--p-bg-raised); font-size: 13px; font-weight: 700; }
+.p-light[data-state="needs-you"]::before { content: "!"; color: var(--p-bg-raised); font-size: 14px; font-weight: 700; }

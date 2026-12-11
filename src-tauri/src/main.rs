@@ -79,8 +79,12 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 #[cfg(not(test))]
 mod chat {
     use parti_lib::claude::events::ChatEvent;
-    use parti_lib::claude::session::{app_data_dir, Session, SessionOptions};
-    use parti_lib::hooks::{status_of, AskRequest, Board, Decision, HookServer, Status};
+    use parti_lib::claude::session::{app_data_dir, python_command, Session, SessionOptions};
+    use parti_lib::hooks::{
+        set_read_only_tools, status_of, AskRequest, Board, Decision, HookServer, Status,
+    };
+    use parti_lib::keeper::{AppState, DoneTracker, Keeper};
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::sync::Mutex;
@@ -105,10 +109,18 @@ mod chat {
             .invoke_handler(tauri::generate_handler![
                 send_message,
                 answer_permission,
-                stop_turn
+                stop_turn,
+                apps_status,
+                connect_app
             ])
             .setup(|app| {
                 let hooks = HookServer::start();
+                // The keeper's own list of read-only tools; on failure the built-in list stays.
+                std::thread::spawn(|| {
+                    if let Some(names) = Keeper::from_env(&python_command()).read_only_tools() {
+                        set_read_only_tools(names);
+                    }
+                });
                 let handle = app.handle().clone();
                 hooks.set_asker(move |request: &AskRequest| {
                     let _ = handle.emit("chat:ask", request);
@@ -195,10 +207,36 @@ mod chat {
         Ok(())
     }
 
+    /// Every app's state for the panel. The keeper runs off the main thread.
+    #[tauri::command]
+    async fn apps_status() -> Result<BTreeMap<String, AppState>, String> {
+        tauri::async_runtime::spawn_blocking(|| Keeper::from_env(&python_command()).status())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Connects one app. A step the person must do is sent to the screen as `apps:step`
+    /// (`{app, state}`) while the app waits for live mode; the final state is the answer.
+    #[tauri::command]
+    async fn connect_app(app_handle: AppHandle, app: String) -> Result<AppState, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let name = app.clone();
+            Keeper::from_env(&python_command()).connect_flow(&app, |state| {
+                let _ = app_handle.emit(
+                    "apps:step",
+                    serde_json::json!({"app": name, "state": state}),
+                );
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     /// Sends the chat's events to the screen, and the status whenever it changes, until the
     /// session's event stream closes.
     fn forward(app: &AppHandle, events: &Receiver<ChatEvent>, board: &Board, session: &str) {
         let mut shown: Option<Status> = None;
+        let mut tracker = DoneTracker::default();
         loop {
             let closed = match events.recv_timeout(Duration::from_millis(200)) {
                 Ok(event) => {
@@ -212,6 +250,12 @@ mod chat {
             if shown != Some(now) {
                 shown = Some(now);
                 let _ = app.emit("chat:status", now);
+                // Claude is done (or gone): end live mode so the blue frame goes away.
+                if tracker.should_end_live(now) {
+                    std::thread::spawn(|| {
+                        Keeper::from_env(&python_command()).done();
+                    });
+                }
             }
             if closed {
                 break;
@@ -230,8 +274,16 @@ fn main() {
         return;
     }
     chat::install(with_single_instance(Builder::default()))
-        .run(tauri::generate_context!())
-        .expect("Parti failed to start");
+        .build(tauri::generate_context!())
+        .expect("Parti failed to start")
+        .run(|_app, event| {
+            // Quitting ends live mode too (the keeper call has a 10 s limit, so quit cannot hang).
+            if let tauri::RunEvent::Exit = event {
+                parti_lib::keeper::end_live_on_quit(&parti_lib::keeper::Keeper::from_env(
+                    &parti_lib::claude::session::python_command(),
+                ));
+            }
+        });
 }
 
 /// The payload comes on stdin; what the app answers is printed for Claude (nothing for now).

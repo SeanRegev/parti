@@ -1,0 +1,175 @@
+/* Parti design tokens: "drafting paper".
+   Drop into ui/style.css (or @import it first). Components use the semantic names (--p-*), never raw hex.
+   Dark mode: [data-theme="dark"] on <html>, or follows the system when no data-theme is set.
+   Every text colour below is checked at >= 4.5:1 on the surface it is meant for (noted per line). */
+
+/* Fonts (Google Fonts, or bundle the files in the app for offline use):
+   IBM Plex Sans Hebrew 400/500/600, IBM Plex Sans 400/500/600, IBM Plex Mono 400/500. */
+
+:root {
+  /* ---------- Type ---------- */
+  --p-font: "IBM Plex Sans Hebrew", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", "Arial Hebrew", sans-serif;
+  --p-font-latin: "IBM Plex Sans", var(--p-font);       /* app names, the Parti wordmark */
+  --p-font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Consolas, monospace; /* layer names, sizes */
+
+  --p-text-xs: 12px;   /* badges only, weight 500+ */
+  --p-text-sm: 13px;   /* meta, captions, status words */
+  --p-text-md: 14px;   /* side panels, buttons in rows */
+  --p-text-base: 15px; /* chat and body */
+  --p-text-lg: 17px;   /* card titles (approval card) */
+  --p-text-xl: 20px;   /* project name */
+  --p-text-2xl: 24px;  /* screen titles (setup, projects) */
+  --p-leading: 1.5;
+  --p-leading-tight: 1.3;
+  --p-weight-regular: 400;
+  --p-weight-medium: 500;
+  --p-weight-bold: 600;
+
+  /* ---------- Space (4 px grid) ---------- */
+  --p-space-1: 4px;
+  --p-space-2: 8px;
+  --p-space-3: 12px;
+  --p-space-4: 16px;
+  --p-space-5: 20px;
+  --p-space-6: 24px;
+  --p-space-8: 32px;
+  --p-space-10: 40px;
+  --p-topbar-h: 52px;
+  --p-panel-start-w: 288px;  /* project + versions */
+  --p-panel-end-w: 304px;    /* apps + usage */
+  --p-chat-max: 560px;       /* Claude's messages and cards */
+
+  /* ---------- Radii (square-ish, like the timeline) ---------- */
+  --p-radius-xs: 3px;  /* badges, tags */
+  --p-radius-sm: 4px;  /* buttons, inputs */
+  --p-radius-md: 6px;  /* cards, app rows, composer */
+  --p-radius-lg: 10px; /* the user's chat bubble */
+  --p-radius-full: 999px;
+
+  /* ---------- Lines ---------- */
+  --p-hair: 1px;
+  --p-focus-ring: 2px solid var(--p-accent);
+  --p-focus-offset: 2px;
+  --p-target: 44px;          /* minimum size of anything clickable */
+
+  /* ---------- Motion ---------- */
+  --p-ease: cubic-bezier(.2, .0, .2, 1);
+  --p-dur-fast: 120ms;
+  --p-dur: 200ms;
+  --p-breathe: 3.2s;         /* same rhythm as the blue frame around the app */
+
+  /* ---------- Colour: light (default) ---------- */
+  --p-bg: #F2F1EC;           /* window, side panels (paper) */
+  --p-bg-sheet: #FBFAF7;     /* chat area */
+  --p-bg-raised: #FFFFFF;    /* cards, app rows, inputs */
+  --p-bg-muted: #F7F6F2;     /* quiet rows (closed apps) */
+  --p-bg-bubble: #E9EDF2;    /* the user's message */
+  --p-track: #E3E0D8;        /* meter track */
+
+  --p-ink: #1B252A;          /* 14.6:1 on bg */
+  --p-ink-2: #4A555B;        /* 7.0:1 on bg */
+  --p-ink-3: #5E686D;        /* 5.1:1 on bg, 5.6:1 on white: smallest text colour allowed */
+  --p-line: #DAD7CF;         /* hairlines, card borders (decorative, not text) */
+  --p-line-strong: #9AA3A8;  /* secondary button border, 3:1 on white (non-text) */
+  --p-input-line: #C6C2B8;
+
+  --p-accent: #2D5CAD;       /* links, Approve, focus ring: 6.4:1 on white */
+  --p-accent-hover: #1F4485;
+  --p-accent-soft: #E6EDF8;
+  --p-on-accent: #FFFFFF;
+  --p-glow: #6FA8EE;         /* decorative only: the "Claude is working here" ring; never text */
+
+  --p-primary: #1B252A;      /* Save version, Send: graphite button */
+  --p-on-primary: #FFFFFF;
+
+  --p-ok: #2B6A49;           /* connected, approved: 6.6:1 on white */
+  --p-ok-soft: #E2EFE6;
+  --p-needs: #7A4F00;        /* "needs one thing from you" text: 6.9:1 on --p-needs-soft */
+  --p-needs-dot: #B07A12;
+  --p-needs-soft: #F8EDD3;
+  --p-needs-line: #C9A04A;
+  --p-on-needs-soft: #3A2A05;
+  --p-danger: #A1372B;       /* Stop, errors: 6.2:1 on white */
+  --p-danger-line: #D9A9A2;
+
+  /* Design option lanes (same as the timeline). Lanes also differ by line style. */
+  --p-lane-0: #26333A;  /* main option: solid */
+  --p-lane-1: #3962A9;  /* dashed */
+  --p-lane-2: #8F6A24;  /* dash-dot */
+  --p-lane-3: #4A7A66;  /* dotted */
+
+  --p-drawing-paper: #FFFFFF; /* pictures of drawings stay white in both modes */
+  color-scheme: light;
+}
+
+/* ---------- Colour: dark ---------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --p-bg: #151A1C; --p-bg-sheet: #1B2124; --p-bg-raised: #242B2F; --p-bg-muted: #1F2629;
+    --p-bg-bubble: #2A3238; --p-track: #2E363A;
+    --p-ink: #E2E7E8; --p-ink-2: #A0AAAE; --p-ink-3: #8F999E;
+    --p-line: #353D41; --p-line-strong: #5A656A; --p-input-line: #3F484C;
+    --p-accent: #7EA4EA; --p-accent-hover: #A9C3F2; --p-accent-soft: #1F2C44; --p-on-accent: #0F1A2E;
+    --p-primary: #E2E7E8; --p-on-primary: #151A1C;
+    --p-ok: #6DBF8F; --p-ok-soft: #1C2F24;
+    --p-needs: #E0B460; --p-needs-dot: #D9A441; --p-needs-soft: #3A2E14; --p-needs-line: #7A5F25; --p-on-needs-soft: #F0D9A8;
+    --p-danger: #E08A7C; --p-danger-line: #6B3A33;
+    --p-lane-0: #C5CFD2; --p-lane-1: #7FA4EA; --p-lane-2: #D4AE62; --p-lane-3: #86C1A7;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --p-bg: #151A1C; --p-bg-sheet: #1B2124; --p-bg-raised: #242B2F; --p-bg-muted: #1F2629;
+  --p-bg-bubble: #2A3238; --p-track: #2E363A;
+  --p-ink: #E2E7E8; --p-ink-2: #A0AAAE; --p-ink-3: #8F999E;
+  --p-line: #353D41; --p-line-strong: #5A656A; --p-input-line: #3F484C;
+  --p-accent: #7EA4EA; --p-accent-hover: #A9C3F2; --p-accent-soft: #1F2C44; --p-on-accent: #0F1A2E;
+  --p-primary: #E2E7E8; --p-on-primary: #151A1C;
+  --p-ok: #6DBF8F; --p-ok-soft: #1C2F24;
+  --p-needs: #E0B460; --p-needs-dot: #D9A441; --p-needs-soft: #3A2E14; --p-needs-line: #7A5F25; --p-on-needs-soft: #F0D9A8;
+  --p-danger: #E08A7C; --p-danger-line: #6B3A33;
+  --p-lane-0: #C5CFD2; --p-lane-1: #7FA4EA; --p-lane-2: #D4AE62; --p-lane-3: #86C1A7;
+  color-scheme: dark;
+}
+
+/* ---------- Base ---------- */
+html { font-family: var(--p-font); font-size: var(--p-text-base); line-height: var(--p-leading);
+       color: var(--p-ink); background: var(--p-bg); }
+:focus-visible { outline: var(--p-focus-ring); outline-offset: var(--p-focus-offset); }
+bdi, .p-latin { font-family: var(--p-font-latin); } /* English app names inside Hebrew: wrap in <bdi> */
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- Buttons (always real <button>, min 44 px) ---------- */
+.p-btn { min-height: var(--p-target); padding: 0 var(--p-space-5); border-radius: var(--p-radius-sm);
+         font: inherit; font-weight: var(--p-weight-medium); cursor: pointer;
+         border: var(--p-hair) solid var(--p-line-strong); background: var(--p-bg-raised); color: var(--p-ink);
+         transition: background var(--p-dur-fast) var(--p-ease); }
+.p-btn--primary { background: var(--p-primary); border-color: var(--p-primary); color: var(--p-on-primary); } /* Save version, Send */
+.p-btn--approve { background: var(--p-accent); border-color: var(--p-accent); color: var(--p-on-accent); }  /* Approve only */
+.p-btn--stop    { color: var(--p-danger); border-color: var(--p-danger-line); }
+.p-btn--quiet   { background: transparent; border-color: transparent; color: var(--p-ink-2); }
+.p-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+/* ---------- Cards ---------- */
+.p-card { background: var(--p-bg-raised); border: var(--p-hair) solid var(--p-line); border-radius: var(--p-radius-md); }
+.p-card--ask { border-color: var(--p-needs-line); overflow: hidden; }          /* approval card */
+.p-card--ask > header { background: var(--p-needs-soft); color: var(--p-needs);
+                        font-size: var(--p-text-sm); font-weight: var(--p-weight-bold); padding: var(--p-space-2) var(--p-space-4); }
+.p-badge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--p-text-xs); font-weight: var(--p-weight-medium);
+           padding: 0 6px; border: var(--p-hair) solid currentColor; border-radius: var(--p-radius-xs); }
+.p-badge--approved { color: var(--p-ok); } /* always with a check icon and the word */
+
+/* ---------- Status lights: colour + icon shape + word, never colour alone ---------- */
+.p-light { width: 20px; height: 20px; border-radius: var(--p-radius-full); flex: none; box-sizing: border-box;
+           display: inline-flex; align-items: center; justify-content: center; }
+.p-light[data-state="connected"] { background: var(--p-ok); }               /* icon: check   · word: מחוברת / Connected */
+.p-light[data-state="needs-you"] { background: var(--p-needs-dot); }        /* icon: "!"     · word: צריך דבר אחד ממך / Needs one thing from you */
+.p-light[data-state="closed"]    { width: 16px; height: 16px; margin: 2px; border: 2px solid var(--p-ink-3); }      /* empty ring · סגורה / Closed */
+.p-light[data-state="missing"]   { width: 16px; height: 16px; margin: 2px; border: 2px dashed var(--p-line-strong); } /* dashed ring · לא מותקנת / Not installed */
+.p-light[data-working] { animation: p-breathe var(--p-breathe) ease-in-out infinite; }   /* "Claude is working here" */
+@keyframes p-breathe { 0%,100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-glow) 35%, transparent); }
+                       50%     { box-shadow: 0 0 0 5px color-mix(in srgb, var(--p-glow) 55%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .p-light[data-working] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-glow) 50%, transparent); } }
+
+/* Chat status line (one at a time): working = breathing --p-glow dot + "Claude עובד ב-AutoCAD";
+   needs you = --p-needs-dot + "מחכה לאישור שלך"; done = --p-ok check + "סיים"; stopped = --p-ink-3 square + "נעצר". */

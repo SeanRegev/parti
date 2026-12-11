@@ -61,9 +61,7 @@ impl Launch {
     /// The real launch: the user's `claude`, the bundled-or-PATH Python, the app's data dir,
     /// and this program as the hook relay.
     pub fn for_app() -> Launch {
-        let python = std::env::var_os("ARCHAPP_PYTHON")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+        let python = python_command();
         Launch {
             claude: find_claude().unwrap_or_else(|| PathBuf::from("claude")),
             python,
@@ -72,6 +70,14 @@ impl Launch {
             extra_env: Vec::new(),
         }
     }
+}
+
+/// The Python the app runs (the chat's tools and the keeper): `ARCHAPP_PYTHON`, else `python`
+/// (`python3` off Windows).
+pub fn python_command() -> PathBuf {
+    std::env::var_os("ARCHAPP_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }))
 }
 
 /// The app's own data folder. Everything the app writes for a chat goes under it.

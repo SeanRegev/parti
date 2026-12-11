@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "fake_claude"
 path = "src/bin/fake_claude.rs"
 
+[[bin]]
+name = "fake_keeper"
+path = "src/bin/fake_keeper.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
@@ -65,8 +65,7 @@ const AUTO_ALLOWED_BUILTINS: [&str; 4] = ["ToolSearch", "Read", "Glob", "Grep"];
 /// The prefix Claude puts on every tool of the arch-apps connection.
 const ARCH_APPS_PREFIX: &str = "mcp__arch-apps__";
 /// The read-only arch-apps tools (`readOnlyHint` in tests/snapshots/tool_surface.json of the
-/// architecture-apps-mcp repo).
-// TODO(A1): take this list from `python -m arch_apps_mcp.keeper tools` once that exists.
+/// architecture-apps-mcp repo). Used only when the keeper's own list could not be fetched at startup.
 pub const READ_ONLY_ARCH_TOOLS: [&str; 19] = [
     "adobe_capture",
     "adobe_info",
@@ -89,13 +88,30 @@ pub const READ_ONLY_ARCH_TOOLS: [&str; 19] = [
     "rhino_layers",
 ];
 
+/// The read-only tool names the keeper reported at startup. Unset: the fallback list is used.
+static KEEPER_READ_ONLY: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Remembers the keeper's read-only tool names (the first call wins; later calls are ignored).
+pub fn set_read_only_tools(names: Vec<String>) {
+    let _ = KEEPER_READ_ONLY.set(names);
+}
+
+/// True when `name` (an arch-apps tool without its prefix) only reads. `from_keeper` is the
+/// keeper's list when it was fetched; otherwise the built-in list decides.
+pub fn is_read_only_tool(name: &str, from_keeper: Option<&[String]>) -> bool {
+    match from_keeper {
+        Some(list) => list.iter().any(|tool| tool == name),
+        None => READ_ONLY_ARCH_TOOLS.contains(&name),
+    }
+}
+
 /// True when a tool may run without asking: reads only, nothing changes.
 pub fn is_auto_allowed(tool: &str) -> bool {
     if AUTO_ALLOWED_BUILTINS.contains(&tool) {
         return true;
     }
     tool.strip_prefix(ARCH_APPS_PREFIX)
-        .is_some_and(|name| READ_ONLY_ARCH_TOOLS.contains(&name))
+        .is_some_and(|name| is_read_only_tool(name, KEEPER_READ_ONLY.get().map(Vec::as_slice)))
 }
 
 /// The one plain sentence shown with a change: the model's own description when it gave one.
@@ -928,6 +944,15 @@ mod tests {
         assert!(!is_auto_allowed("Bash"));
         assert!(!is_auto_allowed("WebFetch"));
         assert_eq!(READ_ONLY_ARCH_TOOLS.len(), 19);
+    }
+
+    #[test]
+    fn read_only_uses_keeper_list_when_fetched_else_fallback() {
+        let list = vec!["only_this".to_string()];
+        assert!(is_read_only_tool("only_this", Some(&list)));
+        assert!(!is_read_only_tool("autocad_entities", Some(&list)));
+        assert!(is_read_only_tool("autocad_entities", None));
+        assert!(!is_read_only_tool("only_this", None));
     }
 
     #[test]
