@@ -7,10 +7,10 @@
 //!   so tests can check what the app launched it with.
 //! - For every stdin line of type `user`, prints the next turn from the script file
 //!   named in `FAKE_CLAUDE_SCRIPT`. Turns are separated by a line `---`.
-//! - Runs the `PreToolUse` command before each `tool_use` line and the `Stop` command
-//!   after each turn, both read from the file given with `--settings`. The settings' `env`
-//!   is applied to those commands, as Claude does. Hook output is ignored; this stand-in does
-//!   not block tools.
+//! - Prints each `tool_use` line, then runs the `PreToolUse` command and reads its answer. A refusal
+//!   (`permissionDecision: deny`) replaces that tool's result with an error result carrying the
+//!   refusal reason, as Claude does. The `Stop` command runs after each turn. Commands come from the
+//!   file given with `--settings`, and its `env` is applied to them, as Claude does.
 
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
@@ -55,13 +55,29 @@ fn main() {
         }
         let lines = turns.get(turn_index).cloned().unwrap_or_default();
         turn_index += 1;
+        // A tool use the hooks refused: its own result is replaced by an error for the model.
+        let mut refused: Option<(String, String)> = None;
         for script_line in lines {
-            if let Some((name, input)) = tool_use_of(&script_line) {
-                run_hooks(
+            if let Some((id, name, input)) = tool_use_of(&script_line) {
+                let _ = writeln!(out, "{script_line}");
+                let _ = out.flush();
+                let answer = run_hooks(
                     &settings,
                     "PreToolUse",
                     json!({"session_id": session_id, "tool_name": name, "tool_input": input}),
                 );
+                refused = refusal_of(answer.as_ref()).map(|reason| (id, reason));
+                continue;
+            }
+            if is_tool_result(&script_line) {
+                if let Some((id, reason)) = refused.take() {
+                    let error = json!({"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": reason}
+                    ]}});
+                    let _ = writeln!(out, "{error}");
+                    let _ = out.flush();
+                    continue;
+                }
             }
             let _ = writeln!(out, "{script_line}");
             let _ = out.flush();
@@ -106,8 +122,8 @@ fn load_turns(path: &str) -> Vec<Vec<String>> {
     turns
 }
 
-/// The tool name and input when a script line is an assistant `tool_use` block.
-fn tool_use_of(script_line: &str) -> Option<(String, Value)> {
+/// The id, tool name and input when a script line is an assistant `tool_use` block.
+fn tool_use_of(script_line: &str) -> Option<(String, String, Value)> {
     let value: Value = serde_json::from_str(script_line).ok()?;
     let block = value
         .get("message")?
@@ -115,20 +131,44 @@ fn tool_use_of(script_line: &str) -> Option<(String, Value)> {
         .as_array()?
         .iter()
         .find(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))?;
+    let id = block.get("id")?.as_str()?.to_string();
     let name = block.get("name")?.as_str()?.to_string();
-    Some((name, block.get("input").cloned().unwrap_or(Value::Null)))
+    Some((id, name, block.get("input").cloned().unwrap_or(Value::Null)))
+}
+
+/// True when a script line is a user message carrying a tool result.
+fn is_tool_result(script_line: &str) -> bool {
+    serde_json::from_str::<Value>(script_line)
+        .ok()
+        .and_then(|v| v.get("message")?.get("content")?.as_array().cloned())
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+        })
+}
+
+/// The reason when a hook answer denies the tool use.
+fn refusal_of(answer: Option<&Value>) -> Option<String> {
+    let out = answer?.get("hookSpecificOutput")?;
+    if out.get("permissionDecision")?.as_str()? != "deny" {
+        return None;
+    }
+    Some(
+        out.get("permissionDecisionReason")
+            .and_then(Value::as_str)
+            .unwrap_or("Refused")
+            .to_string(),
+    )
 }
 
 /// Runs every command registered for `event` in the settings, with the payload on stdin and the
-/// settings' `env` added to its environment.
-fn run_hooks(settings: &Value, event: &str, payload: Value) {
-    let Some(groups) = settings
+/// settings' `env` added to its environment. Returns the last JSON a command printed, if any.
+fn run_hooks(settings: &Value, event: &str, payload: Value) -> Option<Value> {
+    let groups = settings
         .get("hooks")
         .and_then(|h| h.get(event))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
+        .and_then(Value::as_array)?;
     let env: Vec<(String, String)> = settings
         .get("env")
         .and_then(Value::as_object)
@@ -138,25 +178,35 @@ fn run_hooks(settings: &Value, event: &str, payload: Value) {
                 .collect()
         })
         .unwrap_or_default();
+    let mut answer = None;
     for command in groups
         .iter()
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter_map(|hook| hook.get("command").and_then(Value::as_str))
     {
-        let mut child = shell(command)
+        let mut child = match shell(command)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn();
-        if let Ok(child) = child.as_mut() {
-            if let Some(stdin) = child.stdin.as_mut() {
-                let _ = writeln!(stdin, "{payload}");
-            }
-            let _ = child.wait();
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => continue,
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = writeln!(stdin, "{payload}");
+        }
+        let Ok(output) = child.wait_with_output() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+            answer = Some(value);
         }
     }
+    answer
 }
 
 /// Git for Windows' bash, the shell Claude prefers on Windows when it is installed.

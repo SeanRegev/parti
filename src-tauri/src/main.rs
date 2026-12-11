@@ -74,6 +74,152 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     ))
 }
 
+/// The chat's commands and event forwarding: the screen calls the commands, and the app sends it
+/// `chat:event`, `chat:status` and `chat:ask`.
+#[cfg(not(test))]
+mod chat {
+    use architect_app_lib::claude::events::ChatEvent;
+    use architect_app_lib::claude::session::{app_data_dir, Session, SessionOptions};
+    use architect_app_lib::hooks::{status_of, AskRequest, Board, Decision, HookServer, Status};
+    use std::path::PathBuf;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tauri::{AppHandle, Builder, Emitter, Manager, State, Wry};
+    use uuid::Uuid;
+
+    /// One chat: the app's hook server, and the `claude` session (started by the first message).
+    pub struct Chat {
+        hooks: HookServer,
+        folder: PathBuf,
+        session_id: Uuid,
+        started: bool,
+        session: Option<Session>,
+    }
+
+    pub type ChatState = Mutex<Chat>;
+
+    /// Adds the chat state and its commands to the app.
+    pub fn install(builder: Builder<Wry>) -> Builder<Wry> {
+        builder
+            .invoke_handler(tauri::generate_handler![
+                send_message,
+                answer_permission,
+                stop_turn
+            ])
+            .setup(|app| {
+                let hooks = HookServer::start();
+                let handle = app.handle().clone();
+                hooks.set_asker(move |request: &AskRequest| {
+                    let _ = handle.emit("chat:ask", request);
+                });
+                let folder = app_data_dir().join("chat");
+                let _ = std::fs::create_dir_all(&folder);
+                app.manage(Mutex::new(Chat {
+                    hooks,
+                    folder,
+                    session_id: Uuid::new_v4(),
+                    started: false,
+                    session: None,
+                }));
+                Ok(())
+            })
+    }
+
+    /// Sends one message. The first message (or the first after the process ended) starts `claude`;
+    /// later ones continue the same conversation.
+    #[tauri::command]
+    fn send_message(
+        app: AppHandle,
+        chat: State<'_, ChatState>,
+        text: String,
+    ) -> Result<(), String> {
+        let mut chat = chat
+            .lock()
+            .map_err(|_| "the chat is not available".to_string())?;
+        let id = chat.session_id.to_string();
+        let running = chat.session.is_some() && chat.hooks.status(&id) != Status::Exited;
+        if !running {
+            chat.session = None;
+            let options = SessionOptions {
+                folder: chat.folder.clone(),
+                session_id: chat.session_id,
+                resume: chat.started,
+            };
+            chat.started = true;
+            let mut session = Session::start(options, &chat.hooks);
+            let events = session.events();
+            let board = chat.hooks.board();
+            std::thread::spawn(move || forward(&app, &events, &board, &id));
+            chat.session = Some(session);
+        }
+        if let Some(session) = chat.session.as_mut() {
+            session.send(&text);
+        }
+        Ok(())
+    }
+
+    /// Gives the person's answer to a change that waits for it.
+    #[tauri::command]
+    fn answer_permission(
+        chat: State<'_, ChatState>,
+        id: String,
+        allow: bool,
+    ) -> Result<(), String> {
+        let chat = chat
+            .lock()
+            .map_err(|_| "the chat is not available".to_string())?;
+        let decision = if allow {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        };
+        if chat.hooks.answer(&id, decision) {
+            Ok(())
+        } else {
+            Err("that change is no longer waiting".to_string())
+        }
+    }
+
+    /// Stops the turn: waiting changes are refused and the process ends. The next message resumes
+    /// the same conversation.
+    #[tauri::command]
+    fn stop_turn(chat: State<'_, ChatState>) -> Result<(), String> {
+        let mut chat = chat
+            .lock()
+            .map_err(|_| "the chat is not available".to_string())?;
+        chat.hooks.deny_pending();
+        if let Some(mut session) = chat.session.take() {
+            session.stop();
+        }
+        Ok(())
+    }
+
+    /// Sends the chat's events to the screen, and the status whenever it changes, until the
+    /// session's event stream closes.
+    fn forward(app: &AppHandle, events: &Receiver<ChatEvent>, board: &Board, session: &str) {
+        let mut shown: Option<Status> = None;
+        loop {
+            let closed = match events.recv_timeout(Duration::from_millis(200)) {
+                Ok(event) => {
+                    let _ = app.emit("chat:event", event);
+                    false
+                }
+                Err(RecvTimeoutError::Timeout) => false,
+                Err(RecvTimeoutError::Disconnected) => true,
+            };
+            let now = status_of(board, session);
+            if shown != Some(now) {
+                shown = Some(now);
+                let _ = app.emit("chat:status", now);
+            }
+            if closed {
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(not(test))]
 fn main() {
     // Claude runs `architect-app hook <event>` for each hook. That is a short relay, not a second app:
@@ -83,7 +229,7 @@ fn main() {
         run_hook(args.get(2).map(String::as_str).unwrap_or(""));
         return;
     }
-    with_single_instance(Builder::default())
+    chat::install(with_single_instance(Builder::default()))
         .run(tauri::generate_context!())
         .expect("the Architect app failed to start");
 }

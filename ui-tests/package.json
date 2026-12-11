@@ -1,0 +1,12 @@
+{
+  "name": "architect-app-ui-tests",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser tests for the ui/ screens, run against a fake event feed",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0"
+  }
+}

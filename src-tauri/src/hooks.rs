@@ -3,14 +3,17 @@
 //! (done) or exited. Only requests with the session's token are accepted. Status rules follow
 //! CC-Dashboard `packages/core/src/status.js` (`applyEvent`, `isIdleReminder`).
 
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use uuid::Uuid;
 
 /// Largest hook body accepted. Hooks only carry small payloads; anything bigger is refused.
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -18,13 +21,16 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a finished answer waits for the client to close (see `respond`).
 const LINGER_TIMEOUT: Duration = Duration::from_millis(200);
-/// How long the hook relay waits for the app. Approvals (B3) wait for a person, so this is generous.
-const RELAY_TIMEOUT: Duration = Duration::from_secs(55);
+/// How long a change waits for the person's answer before it is denied.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the hook relay waits for the app. Longer than the approval wait, so the answer arrives first.
+pub const RELAY_TIMEOUT: Duration = Duration::from_secs(660);
 /// How long the hook relay may take to connect to the app.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What a chat's status light shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a chat's status light shows (sent to the screen as `working`, `needs_you`, `idle`, `exited`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Working,
     NeedsYou,
@@ -33,61 +39,227 @@ pub enum Status {
 }
 
 /// Every session's status, shared by the hook server and the chat sessions.
-pub(crate) type Board = Arc<Mutex<HashMap<String, Status>>>;
+pub type Board = Arc<Mutex<HashMap<String, Status>>>;
+
+/// What the person decided about one change Claude wants to make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+/// One change waiting for the person's answer, as the screen shows it. `tool` is Claude's tool name
+/// (the screen turns it into plain words); `summary` is one plain sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AskRequest {
+    pub id: String,
+    pub tool: String,
+    pub summary: String,
+}
+
+/// Called with each change that waits for an answer; the app puts it on screen.
+pub type Asker = Box<dyn Fn(&AskRequest) + Send + Sync>;
+
+/// Built-in tools that only read: allowed without asking.
+const AUTO_ALLOWED_BUILTINS: [&str; 4] = ["ToolSearch", "Read", "Glob", "Grep"];
+/// The prefix Claude puts on every tool of the arch-apps connection.
+const ARCH_APPS_PREFIX: &str = "mcp__arch-apps__";
+/// The read-only arch-apps tools (`readOnlyHint` in tests/snapshots/tool_surface.json of the
+/// architecture-apps-mcp repo).
+// TODO(A1): take this list from `python -m arch_apps_mcp.keeper tools` once that exists.
+pub const READ_ONLY_ARCH_TOOLS: [&str; 19] = [
+    "adobe_capture",
+    "adobe_info",
+    "app_guide",
+    "apps_status",
+    "autocad_capture_view",
+    "autocad_check_connection",
+    "autocad_entities",
+    "autocad_info",
+    "autocad_layers",
+    "project_history",
+    "project_picture",
+    "project_status",
+    "project_timeline",
+    "revit_capture_view",
+    "revit_info",
+    "revit_query",
+    "rhino_capture_view",
+    "rhino_info",
+    "rhino_layers",
+];
+
+/// True when a tool may run without asking: reads only, nothing changes.
+pub fn is_auto_allowed(tool: &str) -> bool {
+    if AUTO_ALLOWED_BUILTINS.contains(&tool) {
+        return true;
+    }
+    tool.strip_prefix(ARCH_APPS_PREFIX)
+        .is_some_and(|name| READ_ONLY_ARCH_TOOLS.contains(&name))
+}
+
+/// The one plain sentence shown with a change: the model's own description when it gave one.
+pub fn summary_of(input: &Value) -> String {
+    input
+        .get("description")
+        .or_else(|| input.get("summary"))
+        .and_then(Value::as_str)
+        .map(|text| text.trim().chars().take(200).collect::<String>())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Claude מבקש לעשות שינוי בפרויקט שלך.".to_string())
+}
+
+/// The answer the hook prints for Claude: allow or deny this tool use.
+pub fn pre_tool_answer(decision: Decision) -> String {
+    let (word, reason) = match decision {
+        Decision::Allow => ("allow", "Approved in the app."),
+        Decision::Deny => ("deny", "The person did not approve this change in the app."),
+    };
+    json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": word,
+        "permissionDecisionReason": reason,
+    }})
+    .to_string()
+}
+
+/// Everything the hook server shares with its connection threads.
+struct Shared {
+    token: String,
+    board: Board,
+    received: AtomicUsize,
+    asker: Mutex<Option<Asker>>,
+    waiting: Mutex<HashMap<String, Sender<Decision>>>,
+    answer_timeout: Duration,
+}
+
+impl Shared {
+    /// Waits for the person's answer to one tool use. Read-only tools return `Allow` at once.
+    /// No answer within the timeout is a `Deny`.
+    fn ask(&self, session: &str, tool: &str, input: Value) -> Decision {
+        if is_auto_allowed(tool) {
+            return Decision::Allow;
+        }
+        let id = Uuid::new_v4().simple().to_string();
+        let (tx, rx) = mpsc::channel();
+        lock(&self.waiting).insert(id.clone(), tx);
+        set_status(&self.board, session, Status::NeedsYou);
+        let request = AskRequest {
+            id: id.clone(),
+            tool: tool.to_string(),
+            summary: summary_of(&input),
+        };
+        if let Some(asker) = lock(&self.asker).as_ref() {
+            asker(&request);
+        }
+        let decision = rx
+            .recv_timeout(self.answer_timeout)
+            .unwrap_or(Decision::Deny);
+        lock(&self.waiting).remove(&id);
+        set_status(&self.board, session, Status::Working);
+        decision
+    }
+
+    /// Gives the answer for a waiting change. `false` when nothing waits under that id.
+    fn answer(&self, id: &str, decision: Decision) -> bool {
+        let waiting = lock(&self.waiting).remove(id);
+        match waiting {
+            Some(tx) => {
+                let _ = tx.send(decision);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Denies every change still waiting (the chat was stopped).
+    fn deny_pending(&self) {
+        let pending: Vec<Sender<Decision>> =
+            lock(&self.waiting).drain().map(|(_, tx)| tx).collect();
+        for tx in pending {
+            let _ = tx.send(Decision::Deny);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().expect("hook server lock")
+}
 
 /// The app's end of the hooks: an address on this computer and a secret token.
 pub struct HookServer {
     pub url: String,
     pub token: String,
-    board: Board,
-    received: Arc<AtomicUsize>,
+    shared: Arc<Shared>,
 }
 
 impl HookServer {
     /// Starts listening on a free port of 127.0.0.1 in a background thread.
     pub fn start() -> HookServer {
+        HookServer::start_with_timeout(APPROVAL_TIMEOUT)
+    }
+
+    /// Like `start`, with the wait for an answer set by the caller (tests use a short one).
+    pub fn start_with_timeout(answer_timeout: Duration) -> HookServer {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .expect("the hook server can listen on this computer");
         let port = listener.local_addr().expect("listening address").port();
-        let token = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let board: Board = Arc::new(Mutex::new(HashMap::new()));
-        let received = Arc::new(AtomicUsize::new(0));
-        let accept_token = token.clone();
-        let accept_board = Arc::clone(&board);
-        let accept_received = Arc::clone(&received);
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let shared = Arc::new(Shared {
+            token: token.clone(),
+            board: Arc::new(Mutex::new(HashMap::new())),
+            received: AtomicUsize::new(0),
+            asker: Mutex::new(None),
+            waiting: Mutex::new(HashMap::new()),
+            answer_timeout,
+        });
+        let accept = Arc::clone(&shared);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let token = accept_token.clone();
-                let board = Arc::clone(&accept_board);
-                let received = Arc::clone(&accept_received);
-                thread::spawn(move || handle(stream, &token, &board, &received));
+                let shared = Arc::clone(&accept);
+                thread::spawn(move || handle(stream, &shared));
             }
         });
         HookServer {
             url: format!("http://127.0.0.1:{port}/hook"),
             token,
-            board,
-            received,
+            shared,
         }
+    }
+
+    /// Sets what happens when a change waits for an answer (the app shows it on screen).
+    pub fn set_asker(&self, asker: impl Fn(&AskRequest) + Send + Sync + 'static) {
+        *lock(&self.shared.asker) = Some(Box::new(asker));
+    }
+
+    /// Waits for the person's answer to one tool use; see `Shared::ask`. Blocks the calling thread.
+    pub fn ask(&self, session: &str, tool: &str, input: Value) -> Decision {
+        self.shared.ask(session, tool, input)
+    }
+
+    /// Gives the answer for a change waiting under `id`. `false` when nothing waits under that id.
+    pub fn answer(&self, id: &str, decision: Decision) -> bool {
+        self.shared.answer(id, decision)
+    }
+
+    /// Denies every change still waiting (used when the chat is stopped).
+    pub fn deny_pending(&self) {
+        self.shared.deny_pending();
     }
 
     /// The status light of one session. A session no hook has reported yet is idle.
     pub fn status(&self, session: &str) -> Status {
-        status_of(&self.board, session)
+        status_of(&self.shared.board, session)
     }
 
     /// How many hook requests with the right token the server has accepted. A real round-trip counts here.
     pub fn hooks_received(&self) -> usize {
-        self.received.load(Ordering::SeqCst)
+        self.shared.received.load(Ordering::SeqCst)
     }
 
     /// The board the chat sessions write into (the reader thread reports the process's exit).
-    pub(crate) fn board(&self) -> Board {
-        Arc::clone(&self.board)
+    pub fn board(&self) -> Board {
+        Arc::clone(&self.shared.board)
     }
 }
 
@@ -99,7 +271,8 @@ pub(crate) fn set_status(board: &Board, session: &str, status: Status) {
         .insert(session.to_string(), status);
 }
 
-fn status_of(board: &Board, session: &str) -> Status {
+/// The status of one session on a board (idle when no hook has reported it).
+pub fn status_of(board: &Board, session: &str) -> Status {
     board
         .lock()
         .expect("status board lock")
@@ -153,7 +326,7 @@ impl Request {
     }
 }
 
-fn handle(mut stream: TcpStream, token: &str, board: &Board, received: &AtomicUsize) {
+fn handle(mut stream: TcpStream, shared: &Shared) {
     let _ = stream.set_read_timeout(Some(SERVER_TIMEOUT));
     let Some(request) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "");
@@ -162,10 +335,10 @@ fn handle(mut stream: TcpStream, token: &str, board: &Board, received: &AtomicUs
         return respond(&mut stream, "404 Not Found", "");
     }
     let given = request.header("x-archapp-token").unwrap_or("");
-    if !same_secret(given, token) {
+    if !same_secret(given, &shared.token) {
         return respond(&mut stream, "401 Unauthorized", "");
     }
-    received.fetch_add(1, Ordering::SeqCst);
+    shared.received.fetch_add(1, Ordering::SeqCst);
     let event = request.header("x-archapp-event").unwrap_or("");
     let payload: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
     let session = payload
@@ -174,9 +347,20 @@ fn handle(mut stream: TcpStream, token: &str, board: &Board, received: &AtomicUs
         .unwrap_or("")
         .to_string();
     if let Some(status) = status_for_event(event, &payload) {
-        set_status(board, &session, status);
+        set_status(&shared.board, &session, status);
     }
-    respond(&mut stream, "200 OK", "");
+    // A tool use waits for the person (unless it only reads); its answer goes back to Claude.
+    let body = if event == "PreToolUse" {
+        let tool = payload
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
+        pre_tool_answer(shared.ask(&session, tool, input))
+    } else {
+        String::new()
+    };
+    respond(&mut stream, "200 OK", &body);
 }
 
 /// Compares two secrets without stopping at the first different byte, so timing reveals nothing.
@@ -439,7 +623,11 @@ mod tests {
     #[test]
     fn unknown_session_is_idle_and_other_sessions_are_kept() {
         let server = HookServer::start();
-        send(&server, "PreToolUse", &json!({"session_id": "a"}));
+        send(
+            &server,
+            "PreToolUse",
+            &json!({"session_id": "a", "tool_name": "Read"}),
+        );
         assert_eq!(server.status("b"), Status::Idle);
         assert_eq!(server.status("a"), Status::Working);
     }
@@ -484,17 +672,32 @@ mod tests {
     }
 
     #[test]
-    fn relay_posts_event_and_returns_empty_answer() {
+    fn relay_posts_event_and_answers_read_only_tool_allow() {
         let server = HookServer::start();
         let answer = relay(
             &server.url,
             &server.token,
             "PreToolUse",
-            r#"{"session_id":"r1"}"#,
+            r#"{"session_id":"r1","tool_name":"Read"}"#,
         );
         assert_eq!(server.hooks_received(), 1, "the accepted hook is counted");
-        assert_eq!(answer, "");
+        assert_eq!(answer, pre_tool_answer(Decision::Allow));
         assert_eq!(server.status("r1"), Status::Working);
+        let quiet = relay(&server.url, &server.token, "Stop", r#"{"session_id":"r1"}"#);
+        assert_eq!(quiet, "", "other events get no answer");
+    }
+
+    #[test]
+    fn relay_of_a_change_gets_the_deny_after_the_wait() {
+        let server = HookServer::start_with_timeout(Duration::from_millis(50));
+        let answer = relay(
+            &server.url,
+            &server.token,
+            "PreToolUse",
+            r#"{"session_id":"r5","tool_name":"mcp__arch-apps__rhino_run_python","tool_input":{}}"#,
+        );
+        assert_eq!(answer, pre_tool_answer(Decision::Deny));
+        assert_eq!(server.status("r5"), Status::Working);
     }
 
     #[test]
@@ -541,6 +744,151 @@ mod tests {
         assert!(
             read_request(&mut short).is_none(),
             "a body cut short is refused"
+        );
+    }
+
+    #[test]
+    fn read_only_tool_allowed_without_asking() {
+        let server = HookServer::start_with_timeout(Duration::from_millis(50));
+        let asked = Arc::new(Mutex::new(0));
+        let counter = Arc::clone(&asked);
+        server.set_asker(move |_| *counter.lock().expect("count") += 1);
+        for tool in [
+            "ToolSearch",
+            "Read",
+            "Glob",
+            "Grep",
+            "mcp__arch-apps__rhino_info",
+            "mcp__arch-apps__project_status",
+        ] {
+            assert_eq!(
+                server.ask("s1", tool, json!({})),
+                Decision::Allow,
+                "{tool} is allowed"
+            );
+        }
+        assert_eq!(
+            *asked.lock().expect("count"),
+            0,
+            "nothing was put to the person"
+        );
+        assert_eq!(
+            server.status("s1"),
+            Status::Idle,
+            "allowed tools leave the light alone"
+        );
+    }
+
+    #[test]
+    fn changing_tool_waits_for_answer() {
+        let server = Arc::new(HookServer::start_with_timeout(Duration::from_secs(10)));
+        let (tx, rx) = mpsc::channel();
+        server.set_asker(move |request| {
+            let _ = tx.send(request.clone());
+        });
+        let asking = Arc::clone(&server);
+        let waiter = thread::spawn(move || {
+            asking.ask(
+                "s1",
+                "mcp__arch-apps__rhino_run_python",
+                json!({"description": "Move the wall"}),
+            )
+        });
+        let request = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the change is put to the person");
+        assert_eq!(request.tool, "mcp__arch-apps__rhino_run_python");
+        assert_eq!(request.summary, "Move the wall");
+        assert_eq!(server.status("s1"), Status::NeedsYou, "the light asks");
+        assert!(server.answer(&request.id, Decision::Allow));
+        assert_eq!(waiter.join().expect("waiter"), Decision::Allow);
+        assert_eq!(server.status("s1"), Status::Working);
+        assert!(
+            !server.answer(&request.id, Decision::Deny),
+            "an answer is taken once"
+        );
+    }
+
+    #[test]
+    fn no_answer_denies_after_timeout() {
+        let server = HookServer::start_with_timeout(Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            server.ask("s2", "WebSearch", json!({})),
+            Decision::Deny,
+            "a silent person is a no"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(!server.answer("nobody", Decision::Allow));
+    }
+
+    #[test]
+    fn stop_denies_every_waiting_change() {
+        let server = Arc::new(HookServer::start_with_timeout(Duration::from_secs(10)));
+        let (tx, rx) = mpsc::channel();
+        server.set_asker(move |request| {
+            let _ = tx.send(request.id.clone());
+        });
+        let asking = Arc::clone(&server);
+        let waiter = thread::spawn(move || asking.ask("s3", "Task", json!({})));
+        rx.recv_timeout(Duration::from_secs(10)).expect("asked");
+        server.deny_pending();
+        assert_eq!(waiter.join().expect("waiter"), Decision::Deny);
+    }
+
+    #[test]
+    fn pretooluse_over_http_answers_deny_for_a_change_nobody_approves() {
+        let server = HookServer::start_with_timeout(Duration::from_millis(50));
+        let answer = relay(
+            &server.url,
+            &server.token,
+            "PreToolUse",
+            r#"{"session_id":"h1","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+        );
+        let value: Value = serde_json::from_str(&answer).expect("the answer is json");
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    }
+
+    #[test]
+    fn pre_tool_answer_has_the_shape_claude_reads() {
+        for (decision, word) in [(Decision::Allow, "allow"), (Decision::Deny, "deny")] {
+            let value: Value = serde_json::from_str(&pre_tool_answer(decision)).expect("json");
+            let out = &value["hookSpecificOutput"];
+            assert_eq!(out["hookEventName"], "PreToolUse");
+            assert_eq!(out["permissionDecision"], word);
+            assert!(out["permissionDecisionReason"]
+                .as_str()
+                .is_some_and(|r| !r.is_empty()));
+        }
+    }
+
+    #[test]
+    fn auto_allow_list_is_reads_plus_read_only_arch_apps_tools() {
+        assert!(is_auto_allowed("Read"));
+        assert!(is_auto_allowed("mcp__arch-apps__autocad_entities"));
+        assert!(!is_auto_allowed("mcp__arch-apps__rhino_run_python"));
+        assert!(!is_auto_allowed("mcp__other__rhino_info"));
+        assert!(!is_auto_allowed("Bash"));
+        assert!(!is_auto_allowed("WebFetch"));
+        assert_eq!(READ_ONLY_ARCH_TOOLS.len(), 19);
+    }
+
+    #[test]
+    fn summary_is_plain_and_short() {
+        assert!(summary_of(&json!({})).starts_with("Claude"));
+        assert_eq!(
+            summary_of(&json!({"description": "  Move it  "})),
+            "Move it"
+        );
+        assert_eq!(summary_of(&json!({"summary": "x"})), "x");
+        assert_eq!(
+            summary_of(&json!({"description": "   "})),
+            summary_of(&json!({}))
+        );
+        let long = "א".repeat(500);
+        assert_eq!(
+            summary_of(&json!({"description": long})).chars().count(),
+            200
         );
     }
 }

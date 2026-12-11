@@ -48,3 +48,31 @@ jobs:
       - name: Build app without installer
         working-directory: .
         run: cargo tauri build --no-bundle
+
+  ui:
+    name: Screen tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: ui-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui-tests/package-lock.json
+
+      - name: Install test tools
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Screen tests against ui/ with a fake event feed
+        run: npx playwright test

@@ -5,9 +5,9 @@ use architect_app_lib::claude::events::ChatEvent;
 use architect_app_lib::claude::session::{
     session_args, Launch, Session, SessionOptions, DISALLOWED_TOOLS,
 };
-use architect_app_lib::hooks::{HookServer, Status};
+use architect_app_lib::hooks::{pre_tool_answer, AskRequest, Decision, HookServer, Status};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -345,14 +345,89 @@ fn hook_relay_binary_reaches_the_server() {
         use std::io::Write;
         let mut stdin = child.stdin.take().expect("stdin");
         stdin
-            .write_all(br#"{"session_id":"hook-bin"}"#)
+            .write_all(br#"{"session_id":"hook-bin","tool_name":"Read"}"#)
             .expect("payload");
     }
     let output = child.wait_with_output().expect("hook finished");
     assert!(output.status.success(), "a hook always exits cleanly");
-    assert!(
-        output.stdout.is_empty(),
-        "nothing is printed for Claude yet"
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        pre_tool_answer(Decision::Allow),
+        "the app's answer is printed for Claude"
     );
     assert!(wait_until(|| server.status("hook-bin") == Status::Working));
+}
+
+/// Script for one turn that asks to change a drawing, then (if allowed) gets a good result.
+const CHANGE_TURN: &str = concat!(
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"mcp__arch-apps__rhino_run_python","input":{"description":"Move the wall"}}]}}"#,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t9","is_error":false,"content":"moved"}]}}"#,
+    "\n",
+    r#"{"type":"result","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":4}}"#,
+    "\n"
+);
+
+/// Sends one message that asks for a change, answers the ask with `decision`, and returns the
+/// events of the turn plus the change as it was put to the person.
+fn ask_and_answer(decision: Decision) -> (Vec<ChatEvent>, AskRequest) {
+    let rig = rig(CHANGE_TURN, &[]);
+    let (tx, asks) = mpsc::channel();
+    let server = HookServer::start_with_timeout(Duration::from_secs(20));
+    server.set_asker(move |request| {
+        let _ = tx.send(request.clone());
+    });
+    let mut session = Session::start_with(
+        options(rig.dir.path(), Uuid::new_v4(), false),
+        &server,
+        &rig.launch,
+    );
+    let events = session.events();
+    session.send("move the wall");
+    let request = asks
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the change is put to the person");
+    assert!(server.answer(&request.id, decision));
+
+    let mut seen = Vec::new();
+    while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
+        let done = matches!(event, ChatEvent::TurnDone { .. });
+        seen.push(event);
+        if done {
+            break;
+        }
+    }
+    (seen, request)
+}
+
+fn tool_result_of(events: &[ChatEvent]) -> (bool, String) {
+    events
+        .iter()
+        .find_map(|event| match event {
+            ChatEvent::ToolResult { is_error, text, .. } => Some((*is_error, text.clone())),
+            _ => None,
+        })
+        .expect("the tool gave a result")
+}
+
+#[test]
+fn deny_reaches_claude() {
+    let (events, request) = ask_and_answer(Decision::Deny);
+    assert_eq!(
+        request.summary, "Move the wall",
+        "the person sees the plain summary"
+    );
+    assert_eq!(request.tool, "mcp__arch-apps__rhino_run_python");
+    let (is_error, text) = tool_result_of(&events);
+    assert!(is_error, "the refused change is an error for Claude");
+    assert_eq!(
+        text, "The person did not approve this change in the app.",
+        "Claude reads the reason the hook gave"
+    );
+}
+
+#[test]
+fn approve_lets_the_change_through() {
+    let (events, _) = ask_and_answer(Decision::Allow);
+    assert_eq!(tool_result_of(&events), (false, "moved".to_string()));
 }

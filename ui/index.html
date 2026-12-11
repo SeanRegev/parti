@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="he">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,7 +8,28 @@
   </head>
   <body>
     <main id="app" dir="auto">
-      <p>Architect App is starting.</p>
+      <header class="top">
+        <span id="light" class="light" data-status="unknown" aria-hidden="true"></span>
+        <span id="light-text" class="light-text" role="status" aria-live="polite"></span>
+        <button id="stop" type="button" class="stop" hidden>עצור</button>
+      </header>
+
+      <section id="log" class="log" aria-live="polite"></section>
+
+      <section id="ask" class="ask" hidden>
+        <p id="ask-text" class="ask-text" dir="auto"></p>
+        <div class="ask-buttons">
+          <button id="approve" type="button" class="approve">לאשר</button>
+          <button id="deny" type="button" class="deny">לא לאשר</button>
+        </div>
+      </section>
+
+      <p id="notice" class="notice" role="alert" hidden></p>
+
+      <form id="compose" class="compose">
+        <textarea id="input" dir="auto" rows="2" aria-label="הודעה" placeholder="מה נעשה היום?"></textarea>
+        <button id="send" type="submit" class="send">שליחה</button>
+      </form>
     </main>
     <script src="status.js"></script>
     <script src="setup.js"></script>

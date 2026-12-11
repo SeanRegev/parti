@@ -17,6 +17,8 @@ const MODULE: &str = "arch_apps_mcp.server";
 pub const HOOK_EVENTS: [&str; 4] = ["SessionStart", "PreToolUse", "Notification", "Stop"];
 /// The Windows hook launcher, written into the app's data dir.
 pub const LAUNCHER_NAME: &str = "archapp-hook.ps1";
+/// How long Claude waits for the PreToolUse hook: longer than the app's wait for an answer.
+pub const PRE_TOOL_HOOK_SECONDS: u64 = 660;
 /// Programs Windows can only start through `cmd /c` (loadout.js WIN_SHIMS).
 const WIN_SHIMS: [&str; 5] = ["npx", "npm", "pnpm", "yarn", "uvx"];
 
@@ -137,6 +139,7 @@ pub fn write_settings(dir: &Path, hook: &Path, url: &str, token: &str) -> io::Re
         });
         if event == "PreToolUse" {
             group["matcher"] = json!("");
+            group["hooks"][0]["timeout"] = json!(PRE_TOOL_HOOK_SECONDS);
         }
         hooks.insert(event.to_string(), json!([group]));
     }
@@ -267,6 +270,13 @@ mod tests {
         assert_eq!(settings["env"]["ARCHAPP_URL"], "http://127.0.0.1:1/hook");
         assert_eq!(settings["env"]["ARCHAPP_TOKEN"], "tok");
         assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "");
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], PRE_TOOL_HOOK_SECONDS,
+            "Claude waits as long as the app does for an answer"
+        );
+        assert!(settings["hooks"]["Stop"][0]["hooks"][0]
+            .get("timeout")
+            .is_none());
         let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()
             .expect("command");

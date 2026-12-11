@@ -1,10 +1,12 @@
 //! Turns one line of `claude --output-format stream-json` into a `ChatEvent`.
 
 use base64::Engine;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-/// What the chat needs to know from one stream-json line.
-#[derive(Debug, Clone, PartialEq)]
+/// What the chat needs to know from one stream-json line. Sent to the screen as JSON with a `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatEvent {
     Init {
         session_id: String,
@@ -22,6 +24,7 @@ pub enum ChatEvent {
         id: String,
         is_error: bool,
         text: String,
+        #[serde(serialize_with = "pictures_as_base64")]
         images: Vec<Vec<u8>>,
     },
     TurnDone {
@@ -35,6 +38,19 @@ pub enum ChatEvent {
         resets_at: u64,
     },
     Other,
+}
+
+/// Pictures reach the screen as base64 text, ready for a data address.
+#[allow(clippy::ptr_arg)]
+fn pictures_as_base64<S: Serializer>(
+    images: &Vec<Vec<u8>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(
+        images
+            .iter()
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+    )
 }
 
 /// The first event in a line, or `None` for a blank or half-written line.

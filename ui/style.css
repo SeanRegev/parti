@@ -1,1 +1,189 @@
-/* Placeholder: screens are built in later tasks. */
+/* Chat screen. Plain colours; the status light's green is reserved for a real round-trip (status.js). */
+:root {
+  --ink: #1d2330;
+  --muted: #5d6675;
+  --line: #d9dde5;
+  --paper: #f7f8fa;
+  --card: #ffffff;
+  --blue: #2f6fd6;
+  --amber: #c98a12;
+  --grey: #9aa3b2;
+  --red: #b3261e;
+  font-family: system-ui, "Segoe UI", "Segoe UI Historic", "Arial Hebrew", sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  gap: 10px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.light {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--grey);
+  flex: none;
+}
+.light[data-status="working"] { background: var(--blue); }
+.light[data-status="needs_you"] { background: var(--amber); }
+.light[data-status="idle"] { background: var(--muted); }
+.light[data-status="exited"] { background: var(--grey); }
+
+.light-text {
+  color: var(--muted);
+  font-size: 14px;
+  flex: 1;
+}
+
+.log {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px;
+}
+
+.msg {
+  max-width: 78%;
+  align-self: flex-start;
+}
+.msg.user {
+  align-self: flex-end;
+}
+.msg p {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg.user p {
+  background: #e3ecfb;
+  border-color: #c7d8f5;
+}
+
+.step {
+  font-size: 14px;
+  color: var(--muted);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.step::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--grey);
+  flex: none;
+}
+.step.pending::before { background: var(--blue); }
+.step.done::before { background: var(--muted); }
+.step.failed { color: var(--red); }
+.step.failed::before { background: var(--red); }
+
+.picture {
+  margin: 4px 0;
+  align-self: flex-start;
+  max-width: 78%;
+}
+.picture img {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.ask {
+  border: 1px solid var(--amber);
+  background: #fff8e6;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.ask-text {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+.ask-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  font: inherit;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+}
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.approve {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.stop {
+  padding: 4px 12px;
+  color: var(--red);
+  border-color: #e7b4b0;
+}
+[hidden] {
+  display: none !important;
+}
+
+.notice {
+  margin: 0;
+  color: var(--red);
+  font-size: 14px;
+}
+
+.compose {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.compose textarea {
+  flex: 1;
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  resize: vertical;
+  background: var(--card);
+  color: var(--ink);
+}
+.send {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+  min-width: 72px;
+}
