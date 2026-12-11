@@ -143,7 +143,7 @@ impl Shared {
         let id = Uuid::new_v4().simple().to_string();
         let (tx, rx) = mpsc::channel();
         lock(&self.waiting).insert(id.clone(), tx);
-        set_status(&self.board, session, Status::NeedsYou);
+        set_unless_exited(&self.board, session, Status::NeedsYou);
         let request = AskRequest {
             id: id.clone(),
             tool: tool.to_string(),
@@ -156,7 +156,8 @@ impl Shared {
             .recv_timeout(self.answer_timeout)
             .unwrap_or(Decision::Deny);
         lock(&self.waiting).remove(&id);
-        set_status(&self.board, session, Status::Working);
+        // Only a session still waiting moves back to working: a stop that ended it stays ended.
+        set_if_status(&self.board, session, Status::NeedsYou, Status::Working);
         decision
     }
 
@@ -271,6 +272,23 @@ pub(crate) fn set_status(board: &Board, session: &str, status: Status) {
         .insert(session.to_string(), status);
 }
 
+/// Sets a status unless the session has already ended. `Exited` is final for a session: a late hook
+/// or a waiting change cannot bring the light back. A new `start` sets `Idle` directly.
+pub(crate) fn set_unless_exited(board: &Board, session: &str, status: Status) {
+    let mut map = board.lock().expect("status board lock");
+    if map.get(session) != Some(&Status::Exited) {
+        map.insert(session.to_string(), status);
+    }
+}
+
+/// Sets `to` only when the session is currently `from`: a compare-and-set on the board.
+pub(crate) fn set_if_status(board: &Board, session: &str, from: Status, to: Status) {
+    let mut map = board.lock().expect("status board lock");
+    if map.get(session) == Some(&from) {
+        map.insert(session.to_string(), to);
+    }
+}
+
 /// The status of one session on a board (idle when no hook has reported it).
 pub fn status_of(board: &Board, session: &str) -> Status {
     board
@@ -347,7 +365,7 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
         .unwrap_or("")
         .to_string();
     if let Some(status) = status_for_event(event, &payload) {
-        set_status(&shared.board, &session, status);
+        set_unless_exited(&shared.board, &session, status);
     }
     // A tool use waits for the person (unless it only reads); its answer goes back to Claude.
     let body = if event == "PreToolUse" {
@@ -820,6 +838,45 @@ mod tests {
         );
         assert!(started.elapsed() >= Duration::from_millis(50));
         assert!(!server.answer("nobody", Decision::Allow));
+    }
+
+    /// Both orders of the stop race: the reader's `Exited` and the waiter's end-of-wait update.
+    /// The order is forced by joining the waiter (or not) before the reader writes, so each run
+    /// exercises one interleaving.
+    #[test]
+    fn stop_while_asking_ends_exited() {
+        for reader_first in [true, false] {
+            let server = Arc::new(HookServer::start_with_timeout(Duration::from_secs(10)));
+            let (tx, rx) = mpsc::channel();
+            server.set_asker(move |request| {
+                let _ = tx.send(request.id.clone());
+            });
+            let asking = Arc::clone(&server);
+            let waiter = thread::spawn(move || asking.ask("stop", "Task", json!({})));
+            rx.recv_timeout(Duration::from_secs(10)).expect("asked");
+            assert_eq!(server.status("stop"), Status::NeedsYou);
+
+            let board = server.board();
+            if reader_first {
+                // The stop kills claude: the reader marks the session exited, then the waiter wakes.
+                set_status(&board, "stop", Status::Exited);
+                server.deny_pending();
+                assert_eq!(waiter.join().expect("waiter"), Decision::Deny);
+            } else {
+                // The waiter wakes first and finishes, then the reader marks the session exited.
+                server.deny_pending();
+                assert_eq!(waiter.join().expect("waiter"), Decision::Deny);
+                set_status(&board, "stop", Status::Exited);
+            }
+            assert_eq!(
+                server.status("stop"),
+                Status::Exited,
+                "a stop leaves the chat exited (reader_first: {reader_first})"
+            );
+            // A late hook from the killed process cannot bring it back either.
+            set_unless_exited(&board, "stop", Status::Working);
+            assert_eq!(server.status("stop"), Status::Exited);
+        }
     }
 
     #[test]
