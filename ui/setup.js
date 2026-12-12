@@ -1,5 +1,6 @@
-// First-run setup (install Claude, sign in, Mac permissions) and the projects list.
-// Plain words only. An unknown answer from setup_state counts as "ready", so the chat is never blocked.
+// First-run setup (install Claude, sign in) and the chats list: the free chat first, then the
+// projects. Plain words only. An unknown answer from setup_state counts as "ready", so the chat is
+// never blocked. Nothing about the Mac permissions is here: they never block (see status.js).
 (function () {
   const STEPS = {
     install_claude: {
@@ -15,6 +16,8 @@
       command: "sign_in",
     },
   };
+  const FREE_CHAT = "שיחה חופשית";
+  const PICK_FAILED = "לא הצלחנו לפתוח את בחירת התיקייה. אפשר להדביק את מיקום התיקייה למטה.";
   const panel = document.getElementById("setup");
   const list = document.getElementById("project-list");
   const form = document.getElementById("project-add");
@@ -23,6 +26,8 @@
   const pick = document.getElementById("pick-folder");
   const title = document.getElementById("project-title");
   const crumb = document.getElementById("crumb-project");
+  /** The session id of the chat on screen ("" until the list has loaded). */
+  let current = "";
 
   function api() {
     return window.__TAURI__ && window.__TAURI__.core;
@@ -38,6 +43,7 @@
     return node;
   }
   function say(node, text) {
+    if (!node) return;
     node.textContent = text || "";
     node.hidden = !text;
   }
@@ -45,7 +51,6 @@
   function showStep(step) {
     if (!panel) return;
     panel.replaceChildren();
-    if (step === "mac_permissions") return showMac();
     const info = STEPS[step];
     if (!info) {
       panel.hidden = true;
@@ -70,90 +75,108 @@
     panel.append(make("h2", "", info.title), make("p", "", info.text), button, error);
   }
 
-  function showMac() {
-    panel.hidden = false;
-    panel.append(
-      make("h2", "", "הרשאות במחשב"),
-      make("p", "", "המחשב יבקש שתאשרו ל-Parti לעבוד עם התוכנות. לכל הרשאה יש כרטיס: לחצו, וסמנו את Parti ברשימה.")
-    );
-    const error = make("p", "notice");
-    error.setAttribute("role", "alert");
-    error.hidden = true;
-    call("mac_permission_cards").then((cards) => {
-      (cards || []).forEach((card) => {
-        const box = make("div", "p-card perm-card");
-        box.dataset.card = card.id;
-        const open = make("button", "p-btn", "פתיחת ההגדרה");
-        open.type = "button";
-        open.addEventListener("click", () => {
-          call("open_setting", { id: card.id }).catch((e) => say(error, String(e)));
-        });
-        box.append(make("h3", "", card.title), make("div", "perm-picture", card.picture.replace("placeholder:", "תמונה: ")), make("p", "", card.why), open);
-        panel.insertBefore(box, error);
-      });
-    });
-    const done = make("button", "p-btn p-btn--primary", "סיימתי");
-    done.type = "button";
-    done.addEventListener("click", () => {
-      call("confirm_mac_permissions").then(refresh).catch((e) => say(error, String(e)));
-    });
-    panel.append(error, done);
-  }
-
   function refresh() {
     return call("setup_state").then(showStep);
+  }
+
+  function nameOf(project) {
+    return project.free ? FREE_CHAT : project.name;
+  }
+
+  /** Shows `project` as the chat on screen. A different chat than before clears the chat log. */
+  function showCurrent(project) {
+    const switched = Boolean(current) && project.session_id !== current;
+    current = project.session_id;
+    if (list) {
+      list.querySelectorAll("li").forEach((li) => {
+        if (li.dataset.session === current) li.setAttribute("aria-current", "true");
+        else li.removeAttribute("aria-current");
+      });
+    }
+    if (title) title.textContent = nameOf(project);
+    if (crumb) crumb.textContent = nameOf(project);
+    if (switched) window.dispatchEvent(new CustomEvent("parti:chat-switched"));
+  }
+
+  function openChat(project) {
+    if (project.session_id === current) return Promise.resolve();
+    say(notice, "");
+    return call("open_project", { sessionId: project.session_id })
+      .then(() => showCurrent(project))
+      .catch((e) => say(notice, String(e)));
   }
 
   function renderProjects(projects) {
     if (!list) return;
     list.replaceChildren();
-    (projects || []).forEach((project) => {
+    projects.forEach((project) => {
       const row = make("li", "p-card");
+      row.dataset.session = project.session_id;
+      if (project.free) row.classList.add("free-chat");
+      const name = make("span", "project-name", nameOf(project));
+      name.dir = "auto";
       const open = make("button", "p-btn", "פתיחה");
       open.type = "button";
-      open.addEventListener("click", () => {
-        call("open_project", { sessionId: project.session_id })
-          .then(() => {
-            list.querySelectorAll("li").forEach((li) => li.removeAttribute("aria-current"));
-            row.setAttribute("aria-current", "true");
-            if (title) title.textContent = project.name;
-            if (crumb) crumb.textContent = project.name;
-          })
-          .catch((e) => say(notice, String(e)));
-      });
-      const remove = make("button", "p-btn p-btn--quiet", "הסרה מהרשימה");
-      remove.type = "button";
-      remove.title = "התיקייה והקבצים נשארים במקומם";
-      remove.addEventListener("click", () => {
-        call("remove_project", { sessionId: project.session_id }).then(loadProjects);
-      });
-      const name = make("span", "project-name", project.name);
-      name.dir = "auto";
-      row.append(name, open, remove);
+      open.addEventListener("click", () => openChat(project));
+      row.append(name, open);
+      if (!project.free) {
+        const remove = make("button", "p-btn p-btn--quiet", "הסרה מהרשימה");
+        remove.type = "button";
+        remove.title = "התיקייה והקבצים נשארים במקומם";
+        remove.addEventListener("click", () => {
+          // Removing the open project brings the free chat back (the app switches to it).
+          call("remove_project", { sessionId: project.session_id })
+            .then(loadProjects)
+            .catch((e) => say(notice, String(e)));
+        });
+        row.append(remove);
+      }
       list.append(row);
     });
   }
 
+  /** Lists the chats and shows the one the app has open. */
   function loadProjects() {
-    return call("list_projects").then(renderProjects);
+    return Promise.all([call("list_projects"), call("current_chat")]).then(([projects, chat]) => {
+      projects = projects || [];
+      renderProjects(projects);
+      const open = projects.find((p) => p.session_id === chat) || projects.find((p) => p.free);
+      if (open) showCurrent(open);
+    });
   }
 
-  // The system's folder picker, when there is one. Typing or pasting a path always works too.
-  function picker() {
-    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
-    return dialog && dialog.open ? dialog : null;
+  /** Adds the folder as a project; the app switches the chat to it. */
+  function addFolder(path) {
+    say(notice, "");
+    return call("add_project", { folder: path })
+      .then(() => {
+        if (folder) folder.value = "";
+        return loadProjects();
+      })
+      .catch((e) => say(notice, String(e)));
   }
-  if (pick && picker()) {
+
+  // The system's folder picker. The dialog's own script is used when it is there; otherwise the
+  // same command is called directly, so the button never depends on that script having loaded.
+  function pickFolder() {
+    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+    const options = { directory: true, multiple: false, title: "בחירת תיקיית פרויקט" };
+    if (dialog && dialog.open) return Promise.resolve(dialog.open(options));
+    return call("plugin:dialog|open", { options });
+  }
+  if (pick && api()) {
     pick.hidden = false;
     pick.addEventListener("click", () => {
+      pick.disabled = true;
       // The picker answers with the folder, or nothing when the person cancels.
-      Promise.resolve(picker().open({ directory: true, multiple: false }))
-        .then((chosen) => {
-          if (typeof chosen !== "string" || !chosen) return;
-          folder.value = chosen;
-          form.requestSubmit();
-        })
-        .catch((e) => say(notice, String(e)));
+      pickFolder()
+        .then(
+          (chosen) => (typeof chosen === "string" && chosen ? addFolder(chosen) : undefined),
+          () => say(notice, PICK_FAILED)
+        )
+        .then(() => {
+          pick.disabled = false;
+        });
     });
   }
 
@@ -161,16 +184,13 @@
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const value = folder.value.trim();
-      if (!value) return;
-      say(notice, "");
-      call("add_project", { folder: value })
-        .then(() => {
-          folder.value = "";
-          return loadProjects();
-        })
-        .catch((e) => say(notice, String(e)));
+      if (value) addFolder(value);
     });
   }
+
+  // A plain line from the chat may mean Claude needs a sign-in again: look at the setup again.
+  const events = window.__TAURI__ && window.__TAURI__.event;
+  if (events) events.listen("chat:notice", () => refresh());
 
   refresh();
   loadProjects();

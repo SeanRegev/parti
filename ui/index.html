@@ -19,25 +19,25 @@
         <nav class="crumbs" aria-label="מיקום">
           <span>פרויקטים</span>
           <svg class="crumb-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2 4 6l4 4" /></svg>
-          <span id="crumb-project" class="crumb-current">עוד לא נבחר פרויקט</span>
+          <span id="crumb-project" class="crumb-current" dir="auto">שיחה חופשית</span>
         </nav>
       </header>
 
       <div class="shell">
         <aside class="panel panel-start" aria-label="הפרויקט">
           <section class="project">
-            <span class="label">הפרויקט</span>
-            <h1 id="project-title" class="project-title" dir="auto">עוד לא נבחר פרויקט</h1>
+            <span class="label">השיחה</span>
+            <h1 id="project-title" class="project-title" dir="auto">שיחה חופשית</h1>
           </section>
 
           <section id="projects" class="projects" aria-label="פרויקטים">
             <h2 class="panel-title">פרויקטים</h2>
             <ul id="project-list" class="project-list"></ul>
+            <button id="pick-folder" type="button" class="p-btn p-btn--primary" hidden>פתיחת פרויקט…</button>
             <form id="project-add" class="project-add">
-              <label for="project-folder" class="label">תיקיית הפרויקט</label>
-              <input id="project-folder" class="field" dir="auto" type="text" autocomplete="off" placeholder="נתיב לתיקיית הפרויקט" />
-              <button id="pick-folder" type="button" class="p-btn" hidden>בחירת תיקייה…</button>
-              <button type="submit" class="p-btn p-btn--primary">הוספת פרויקט</button>
+              <label for="project-folder" class="label">או הדביקו את מיקום התיקייה</label>
+              <input id="project-folder" class="field" dir="auto" type="text" autocomplete="off" placeholder="מיקום תיקיית הפרויקט" />
+              <button type="submit" class="p-btn">הוספת פרויקט</button>
             </form>
             <p id="project-notice" class="notice" role="alert" hidden></p>
           </section>
@@ -95,6 +95,12 @@
         <aside class="panel panel-end" aria-label="תוכנות ושימוש">
           <h2 class="panel-title">תוכנות</h2>
           <section id="apps" class="apps" aria-label="תוכנות"></section>
+          <section id="mac-perms" class="mac-perms" aria-labelledby="mac-perms-h" hidden>
+            <h2 id="mac-perms-h" class="panel-title">הרשאות במחשב</h2>
+            <p class="empty">לא חובה. אם תוכנה לא עובדת, אפשר לאשר כאן.</p>
+            <ul id="mac-perms-list" class="mac-perms-list"></ul>
+            <p id="mac-perms-notice" class="notice" role="alert" hidden></p>
+          </section>
 
           <section id="usage" class="usage" aria-labelledby="usage-h">
             <h2 id="usage-h" class="panel-title">שימוש</h2>

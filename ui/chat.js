@@ -254,6 +254,18 @@ function init() {
     if (asks.length === 1) showNextAsk();
   });
 
+  // Another chat (the free chat or a project) is on screen now: start from a clean log.
+  window.addEventListener("parti:chat-switched", () => {
+    elements.log.replaceChildren();
+    steps.clear();
+    asks.length = 0;
+    showNextAsk();
+    lastSpeaker = "";
+    turnRan = false;
+    elements.notice.hidden = true;
+    showStatus("unknown");
+  });
+
   elements.approve.addEventListener("click", () => answer(true));
   elements.deny.addEventListener("click", () => answer(false));
   elements.stop.addEventListener("click", () => call("stop_turn"));

@@ -92,8 +92,11 @@ test("approval_card_has_both_buttons_same_size", async ({ page }) => {
 });
 
 test("usage_meter_has_words", async ({ page }) => {
+  // A fixed morning, so "in an hour" is always today (late in the evening it was tomorrow).
+  const morning = new Date(2026, 5, 1, 10, 0, 0);
+  await page.clock.setFixedTime(morning);
   await open(page);
-  await feed(page, "chat:event", { kind: "limits", five_hour: 0.28, seven_day: 0.15, resets_at: Math.floor(Date.now() / 1000) + 3600 });
+  await feed(page, "chat:event", { kind: "limits", five_hour: 0.28, seven_day: 0.15, resets_at: Math.floor(morning.getTime() / 1000) + 3600 });
   const five = page.locator("#usage-five");
   await expect(five.locator(".usage-words")).toHaveText("נשארו 72% מהמכסה ל-5 שעות");
   const meter = five.locator('[role="meter"]');
@@ -153,21 +156,26 @@ test("fonts_are_bundled_and_load", async ({ page }) => {
 });
 
 const PROJECT_STUB = () => {
-  window.__projects = [];
+  const free = { name: "שיחה חופשית", folder: "/Users/dana/Documents/Parti", session_id: "free", started: false, free: true };
+  window.__projects = [free];
+  window.__current = "free";
   const real = window.__TAURI__.core.invoke;
   window.__TAURI__.core.invoke = (command, args) => {
     if (command === "list_projects") return Promise.resolve(window.__projects);
+    if (command === "current_chat") return Promise.resolve(window.__current);
     if (command === "add_project") {
       const name = args.folder.split(/[\\/]/).filter(Boolean).pop();
-      window.__projects = [...window.__projects, { name, folder: args.folder, session_id: "id-1", started: false }];
+      const project = { name, folder: args.folder, session_id: "id-1", started: false, free: false };
+      window.__projects = [...window.__projects, project];
+      window.__current = project.session_id;
       window.__calls.push({ command, args });
-      return Promise.resolve(window.__projects[0]);
+      return Promise.resolve(project);
     }
     return real(command, args);
   };
 };
 
-test("folder_picker_adds_a_real_project", async ({ page }) => {
+test("folder_picker_adds_a_real_project_and_opens_it", async ({ page }) => {
   await page.addInitScript(STUB);
   await page.addInitScript(() => {
     window.__opened = null;
@@ -175,25 +183,26 @@ test("folder_picker_adds_a_real_project", async ({ page }) => {
   });
   await page.addInitScript(PROJECT_STUB);
   await page.goto("/");
+  await expect(page.locator("#project-title")).toHaveText("שיחה חופשית");
   await expect(page.locator("#pick-folder")).toBeVisible();
   await page.locator("#pick-folder").click();
-  expect(await page.evaluate(() => window.__opened)).toEqual({ directory: true, multiple: false });
-  await expect(page.locator(".project-name")).toHaveText("בית כהן");
+  expect(await page.evaluate(() => window.__opened)).toMatchObject({ directory: true, multiple: false });
+  await expect(page.locator(".project-name")).toHaveText(["שיחה חופשית", "בית כהן"]);
   const added = await page.evaluate(() => window.__calls.filter((c) => c.command === "add_project"));
   expect(added[0].args).toEqual({ folder: "C:\\Projects\\בית כהן" });
-  await page.getByRole("button", { name: "פתיחה" }).click();
+  // Picking is enough: the chat is the project now, without another click.
   await expect(page.locator("#project-title")).toHaveText("בית כהן");
   await expect(page.locator("#crumb-project")).toHaveText("בית כהן");
 });
 
-test("pasting_a_path_works_without_a_picker", async ({ page }) => {
+test("pasting_a_path_works_too", async ({ page }) => {
   await page.addInitScript(STUB);
   await page.addInitScript(PROJECT_STUB);
   await page.goto("/");
-  await expect(page.locator("#pick-folder")).toBeHidden();
   await page.locator("#project-folder").fill("/home/me/Projects/House");
   await page.getByRole("button", { name: "הוספת פרויקט" }).click();
-  await expect(page.locator(".project-name")).toHaveText("House");
+  await expect(page.locator(".project-name").nth(1)).toHaveText("House");
+  await expect(page.locator("#project-title")).toHaveText("House");
 });
 
 test("setup_card_is_a_card_in_the_chat_column", async ({ page }) => {
