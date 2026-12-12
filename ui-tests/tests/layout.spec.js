@@ -152,37 +152,66 @@ test("fonts_are_bundled_and_load", async ({ page }) => {
   }
 });
 
-test("folder_picker_fills_the_path_and_shows_the_project", async ({ page }) => {
+const PROJECT_STUB = () => {
+  window.__projects = [];
+  const real = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = (command, args) => {
+    if (command === "list_projects") return Promise.resolve(window.__projects);
+    if (command === "add_project") {
+      const name = args.folder.split(/[\\/]/).filter(Boolean).pop();
+      window.__projects = [...window.__projects, { name, folder: args.folder, session_id: "id-1", started: false }];
+      window.__calls.push({ command, args });
+      return Promise.resolve(window.__projects[0]);
+    }
+    return real(command, args);
+  };
+};
+
+test("folder_picker_adds_a_real_project", async ({ page }) => {
+  await page.addInitScript(STUB);
   await page.addInitScript(() => {
     window.__opened = null;
-    const base = window.__TAURI__;
-    Object.defineProperty(window, "__TAURI__", {
-      configurable: true,
-      get: () => window.__tauriStub,
-      set: (value) => {
-        window.__tauriStub = value;
-        value.dialog = { open: (options) => ((window.__opened = options), Promise.resolve("C:\\Projects\\בית כהן")) };
-      },
-    });
+    window.__TAURI__.dialog = { open: (options) => ((window.__opened = options), Promise.resolve("C:\\Projects\\בית כהן")) };
   });
-  await open(page);
-  await page.locator("#add-project").click();
+  await page.addInitScript(PROJECT_STUB);
+  await page.goto("/");
   await expect(page.locator("#pick-folder")).toBeVisible();
   await page.locator("#pick-folder").click();
-  await expect(page.locator("#add-path")).toHaveValue("C:\\Projects\\בית כהן");
   expect(await page.evaluate(() => window.__opened)).toEqual({ directory: true, multiple: false });
-  await page.locator("#add-confirm").click();
-  await expect(page.locator("#project-name")).toHaveText("בית כהן");
+  await expect(page.locator(".project-name")).toHaveText("בית כהן");
+  const added = await page.evaluate(() => window.__calls.filter((c) => c.command === "add_project"));
+  expect(added[0].args).toEqual({ folder: "C:\\Projects\\בית כהן" });
+  await page.getByRole("button", { name: "פתיחה" }).click();
+  await expect(page.locator("#project-title")).toHaveText("בית כהן");
   await expect(page.locator("#crumb-project")).toHaveText("בית כהן");
 });
 
 test("pasting_a_path_works_without_a_picker", async ({ page }) => {
-  await open(page);
-  await page.locator("#add-project").click();
+  await page.addInitScript(STUB);
+  await page.addInitScript(PROJECT_STUB);
+  await page.goto("/");
   await expect(page.locator("#pick-folder")).toBeHidden();
-  await page.locator("#add-path").fill("/home/me/Projects/House");
-  await page.locator("#add-confirm").click();
-  await expect(page.locator("#project-name")).toHaveText("House");
+  await page.locator("#project-folder").fill("/home/me/Projects/House");
+  await page.getByRole("button", { name: "הוספת פרויקט" }).click();
+  await expect(page.locator(".project-name")).toHaveText("House");
+});
+
+test("setup_card_is_a_card_in_the_chat_column", async ({ page }) => {
+  await page.addInitScript(STUB);
+  await page.addInitScript(() => {
+    const real = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (c, a) => (c === "setup_state" ? Promise.resolve("install_claude") : real(c, a));
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const setup = page.locator("#setup");
+  await expect(setup).toBeVisible();
+  expect(await setup.evaluate((el) => el.classList.contains("p-card"))).toBe(true);
+  const card = await setup.boundingBox();
+  const chat = await page.locator(".chat").boundingBox();
+  expect(card.x).toBeGreaterThanOrEqual(chat.x);
+  expect(card.x + card.width).toBeLessThanOrEqual(chat.x + chat.width);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "setup-he-light.png") });
 });
 
 test("status_line_names_the_app_and_ends_in_done_or_stopped", async ({ page }) => {
