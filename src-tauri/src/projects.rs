@@ -2,6 +2,7 @@
 //! atomically (temp file, then rename). Removing a project never touches the folder itself.
 
 use crate::claude::events::ChatEvent;
+use crate::claude::session::Outcome;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,10 +96,39 @@ pub fn confirm_started_in(file: &Path, session_id: Uuid, event: &ChatEvent) -> i
     Ok(true)
 }
 
-/// A resumed chat whose process ended without ever confirming its session means the session is
-/// gone (or never began).
-pub fn resume_failed(resumed: bool, confirmed: bool) -> bool {
-    resumed && !confirmed
+/// What to do when a chat's process has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterClose {
+    /// Nothing: the session was confirmed, or the app itself ended the process.
+    Nothing,
+    /// The resumed session does not exist: the project got a new session id; start it and
+    /// send the message again.
+    StartFresh(Project),
+    /// It did not start for another reason: keep the session id and `started`, tell the person.
+    DidNotStart,
+}
+
+/// Decides after the event stream closed. Only Claude's own "no conversation found" (see
+/// `Outcome::missing_session`) on a resume gives the project a new session; any other failure
+/// keeps the session id, so the real conversation is never detached. The project is found by its
+/// session id in the file, whichever chat is on screen now.
+pub fn after_close_in(
+    file: &Path,
+    session_id: Uuid,
+    resumed: bool,
+    confirmed: bool,
+    outcome: &Outcome,
+) -> io::Result<AfterClose> {
+    if confirmed || outcome.stopped() {
+        return Ok(AfterClose::Nothing);
+    }
+    if resumed && outcome.missing_session() {
+        if let Some(fresh) = restart_fresh_in(file, session_id)? {
+            return Ok(AfterClose::StartFresh(fresh));
+        }
+        return Ok(AfterClose::Nothing);
+    }
+    Ok(AfterClose::DidNotStart)
 }
 
 /// Gives the project a new session id and marks it not started; the folder stays. Returns the
@@ -138,8 +168,13 @@ pub fn confirm_started(session_id: Uuid, event: &ChatEvent) -> io::Result<bool> 
     confirm_started_in(&projects_file(), session_id, event)
 }
 
-pub fn restart_fresh(session_id: Uuid) -> io::Result<Option<Project>> {
-    restart_fresh_in(&projects_file(), session_id)
+pub fn after_close(
+    session_id: Uuid,
+    resumed: bool,
+    confirmed: bool,
+    outcome: &Outcome,
+) -> io::Result<AfterClose> {
+    after_close_in(&projects_file(), session_id, resumed, confirmed, outcome)
 }
 
 #[cfg(test)]
@@ -254,9 +289,6 @@ mod tests {
         let file = dir.path().join("projects.json");
         let project = add_project_in(&file, &folder).unwrap();
         mark_started_in(&file, project.session_id).unwrap();
-        assert!(resume_failed(true, false));
-        assert!(!resume_failed(true, true));
-        assert!(!resume_failed(false, false));
         let fresh = restart_fresh_in(&file, project.session_id)
             .unwrap()
             .unwrap();

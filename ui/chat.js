@@ -180,6 +180,7 @@ function handleEvent(event) {
 function init() {
   listen("chat:event", handleEvent);
   listen("chat:status", showStatus);
+  listen("chat:notice", showNotice);
   listen("chat:ask", (request) => {
     asks.push(request);
     if (asks.length === 1) showNextAsk();

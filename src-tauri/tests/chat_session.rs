@@ -429,3 +429,115 @@ fn approve_lets_the_change_through() {
     let (events, _) = ask_and_answer(Decision::Allow);
     assert_eq!(tool_result_of(&events), (false, "moved".to_string()));
 }
+
+/// Runs a resumed chat to the end of its event stream and reports what the app would decide.
+fn after_resume(
+    rig: &Rig,
+    file: &Path,
+    project: &parti_lib::projects::Project,
+) -> (parti_lib::projects::AfterClose, bool) {
+    let server = HookServer::start();
+    let mut session = Session::start_with(
+        options(&project.folder, project.session_id, true),
+        &server,
+        &rig.launch,
+    );
+    let events = session.events();
+    let mut confirmed = false;
+    while let Ok(event) = events.recv() {
+        confirmed |= matches!(event, ChatEvent::Init { .. });
+    }
+    let decision = parti_lib::projects::after_close_in(
+        file,
+        project.session_id,
+        true,
+        confirmed,
+        &session.outcome(),
+    )
+    .expect("decision");
+    (decision, confirmed)
+}
+
+fn started_project(rig: &Rig) -> (PathBuf, parti_lib::projects::Project) {
+    let file = rig.dir.path().join("projects.json");
+    let folder = rig.dir.path().join("בית");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = parti_lib::projects::add_project_in(&file, &folder).unwrap();
+    parti_lib::projects::mark_started_in(&file, project.session_id).unwrap();
+    let project = parti_lib::projects::list_projects_in(&file).remove(0);
+    (file, project)
+}
+
+#[test]
+fn missing_session_starts_fresh_and_resends() {
+    use parti_lib::projects::{list_projects_in, AfterClose};
+    let rig = rig(TURN, &[("FAKE_CLAUDE_MISSING_SESSION", "1")]);
+    let (file, project) = started_project(&rig);
+    let (decision, confirmed) = after_resume(&rig, &file, &project);
+    assert!(!confirmed);
+    let AfterClose::StartFresh(fresh) = decision else {
+        panic!("expected a fresh start, got {decision:?}");
+    };
+    assert_ne!(fresh.session_id, project.session_id);
+    assert!(!fresh.started);
+    // Saved by project, whichever chat is on screen.
+    assert_eq!(list_projects_in(&file), vec![fresh.clone()]);
+
+    // The message is sent again into the new session.
+    let server = HookServer::start();
+    let mut session = Session::start_with(
+        options(&fresh.folder, fresh.session_id, false),
+        &server,
+        &rig.launch,
+    );
+    let events = session.events();
+    session.send("שלום");
+    let mut got = Vec::new();
+    assert!(wait_until(|| {
+        while let Ok(event) = events.try_recv() {
+            got.push(event);
+        }
+        got.iter().any(|e| matches!(e, ChatEvent::Text { .. }))
+    }));
+    let args = args_of(&recorded(&rig));
+    let at = args
+        .iter()
+        .position(|a| a == "--session-id")
+        .expect("new id");
+    assert_eq!(args[at + 1], fresh.session_id.to_string());
+}
+
+#[test]
+fn other_startup_failure_keeps_the_session() {
+    use parti_lib::projects::{list_projects_in, AfterClose};
+    let rig = rig(TURN, &[("FAKE_CLAUDE_FAIL_START", "1")]);
+    let (file, project) = started_project(&rig);
+    let (decision, _) = after_resume(&rig, &file, &project);
+    assert_eq!(decision, AfterClose::DidNotStart);
+    assert_eq!(list_projects_in(&file), vec![project]);
+}
+
+#[test]
+fn spawn_failure_keeps_the_session() {
+    use parti_lib::projects::{after_close_in, list_projects_in, AfterClose};
+    let rig = rig(TURN, &[]);
+    let (file, project) = started_project(&rig);
+    let server = HookServer::start();
+    let launch = Launch {
+        claude: rig.dir.path().join("no-such-claude.exe"),
+        python: PathBuf::from("python"),
+        data_dir: rig.dir.path().join("data"),
+        hook_exe: PathBuf::from(env!("CARGO_BIN_EXE_parti")),
+        extra_env: Vec::new(),
+    };
+    let mut session = Session::start_with(
+        options(&project.folder, project.session_id, true),
+        &server,
+        &launch,
+    );
+    assert!(session.events().recv().is_err());
+    let decision =
+        after_close_in(&file, project.session_id, true, false, &session.outcome()).unwrap();
+    assert_eq!(decision, AfterClose::DidNotStart);
+    assert_eq!(list_projects_in(&file), vec![project]);
+}

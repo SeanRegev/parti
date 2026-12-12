@@ -13,7 +13,9 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use uuid::Uuid;
 
@@ -138,8 +140,38 @@ pub fn user_line(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
 
+/// The text Claude Code prints (on stderr) when `--resume` names a session that does not exist.
+pub const MISSING_SESSION_TEXT: &str = "No conversation found with session ID";
+
+/// What the process left behind, for deciding what a failed start means.
+#[derive(Default)]
+pub struct Outcome {
+    pub(crate) stderr: Mutex<String>,
+    /// stdout carried a result of `error_during_execution` with no turns.
+    pub(crate) error_result: AtomicBool,
+    stopped: AtomicBool,
+}
+
+impl Outcome {
+    /// The session to resume does not exist: Claude said so on stderr, or (when stderr said
+    /// nothing) its only output was an `error_during_execution` result with no turns.
+    pub fn missing_session(&self) -> bool {
+        let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
+        if stderr.contains(MISSING_SESSION_TEXT) {
+            return true;
+        }
+        stderr.trim().is_empty() && self.error_result.load(Ordering::SeqCst)
+    }
+
+    /// The app ended the process itself (Stop, or switching project).
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
 /// One chat. Dropping it ends the `claude` process.
 pub struct Session {
+    outcome: Arc<Outcome>,
     id: String,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -159,6 +191,7 @@ impl Session {
         let board = server.board();
         set_status(&board, &id, Status::Idle);
         let (tx, rx) = mpsc::channel();
+        let outcome = Arc::new(Outcome::default());
 
         let python_env = [
             ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
@@ -178,7 +211,7 @@ impl Session {
                     .current_dir(&opts.folder)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .env("ARCHAPP_URL", &server.url)
                     .env("ARCHAPP_TOKEN", &server.token);
                 for (key, value) in &launch.extra_env {
@@ -194,10 +227,34 @@ impl Session {
             Ok(mut child) => {
                 let stdin = child.stdin.take();
                 let stdout = child.stdout.take().expect("stdout is piped");
+                let stderr = child.stderr.take();
                 let reader_board = board.clone();
                 let reader_id = id.clone();
-                thread::spawn(move || read_events(stdout, &tx, &reader_board, &reader_id));
+                let reader_outcome = outcome.clone();
+                thread::spawn(move || {
+                    // stderr is read to its end before the event stream closes, so whoever sees
+                    // the stream close sees the whole outcome.
+                    let errors = stderr.map(|mut pipe| {
+                        let sink = reader_outcome.clone();
+                        thread::spawn(move || {
+                            let mut text = String::new();
+                            let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+                            if let Ok(mut held) = sink.stderr.lock() {
+                                *held = text;
+                            }
+                        })
+                    });
+                    read_events(
+                        stdout,
+                        &tx,
+                        &reader_board,
+                        &reader_id,
+                        &reader_outcome,
+                        errors,
+                    );
+                });
                 Session {
+                    outcome,
                     id,
                     child: Some(child),
                     stdin,
@@ -208,6 +265,7 @@ impl Session {
                 set_status(&board, &id, Status::Exited);
                 drop(tx);
                 Session {
+                    outcome,
                     id,
                     child: None,
                     stdin: None,
@@ -235,8 +293,14 @@ impl Session {
         self.events.take().unwrap_or_else(|| mpsc::channel().1)
     }
 
+    /// What the process left behind; complete once the event stream has closed.
+    pub fn outcome(&self) -> Arc<Outcome> {
+        self.outcome.clone()
+    }
+
     /// Ends the `claude` process.
     pub fn stop(&mut self) {
+        self.outcome.stopped.store(true, Ordering::SeqCst);
         self.stdin = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -252,17 +316,39 @@ impl Drop for Session {
 }
 
 /// Reads stdout until the process closes it, sending each event on. When the process is gone,
-/// the session's status becomes `Exited`.
-fn read_events(stdout: ChildStdout, tx: &Sender<ChatEvent>, board: &crate::hooks::Board, id: &str) {
+/// its stderr is finished too and the session's status becomes `Exited`.
+fn read_events(
+    stdout: ChildStdout,
+    tx: &Sender<ChatEvent>,
+    board: &crate::hooks::Board,
+    id: &str,
+    outcome: &Outcome,
+    errors: Option<thread::JoinHandle<()>>,
+) {
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
+        if is_error_result_without_turns(&line) {
+            outcome.error_result.store(true, Ordering::SeqCst);
+        }
         for event in parse_events(&line) {
             if !matches!(event, ChatEvent::Other) {
                 let _ = tx.send(event);
             }
         }
     }
+    if let Some(errors) = errors {
+        let _ = errors.join();
+    }
     set_status(board, id, Status::Exited);
+}
+
+/// A stdout line `{"type":"result","subtype":"error_during_execution","num_turns":0,...}`.
+fn is_error_result_without_turns(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line)
+        .map(|v| {
+            v["type"] == "result" && v["subtype"] == "error_during_execution" && v["num_turns"] == 0
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -298,6 +384,35 @@ mod tests {
         ];
         expected.extend(DISALLOWED_TOOLS);
         assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn error_result_without_turns_is_recognised() {
+        assert!(is_error_result_without_turns(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0}"#
+        ));
+        assert!(!is_error_result_without_turns(
+            r#"{"type":"result","subtype":"error_during_execution","num_turns":2}"#
+        ));
+        assert!(!is_error_result_without_turns(
+            r#"{"type":"result","subtype":"success","num_turns":0}"#
+        ));
+        assert!(!is_error_result_without_turns("not json"));
+    }
+
+    #[test]
+    fn missing_session_needs_the_stderr_line_or_a_silent_error_result() {
+        let said = Outcome::default();
+        *said.stderr.lock().unwrap() = format!("{MISSING_SESSION_TEXT}: abc\n");
+        assert!(said.missing_session());
+        let other = Outcome::default();
+        *other.stderr.lock().unwrap() = "Something else broke".to_string();
+        other.error_result.store(true, Ordering::SeqCst);
+        assert!(!other.missing_session());
+        let silent = Outcome::default();
+        silent.error_result.store(true, Ordering::SeqCst);
+        assert!(silent.missing_session());
+        assert!(!Outcome::default().missing_session());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! - Session id: the value after `--session-id` or `--resume` in its arguments, else
 //!   `FAKE_CLAUDE_SESSION_ID`, else `fake-session-1`. Prints an `init` line at start.
+//! - `FAKE_CLAUDE_MISSING_SESSION`, `FAKE_CLAUDE_FAIL_START`: startup failures (see `main`).
 //! - `FAKE_CLAUDE_CRASH` set: exits (code 1) right after the `init` line, like a dying process.
 //! - `FAKE_CLAUDE_RECORD` set: writes the arguments and a few environment values to that file as JSON,
 //!   so tests can check what the app launched it with.
@@ -32,6 +33,22 @@ fn main() {
             std::env::var("FAKE_CLAUDE_SESSION_ID").unwrap_or_else(|_| "fake-session-1".to_string())
         });
     record_launch(&args);
+
+    // `FAKE_CLAUDE_MISSING_SESSION` (only when resuming): what Claude Code 2.1.345 does for an
+    // unknown session id: the line on stderr, one error result on stdout, no init, exit 1.
+    // `FAKE_CLAUDE_FAIL_START` (any start): exit 1 at once with nothing on stdout.
+    if std::env::var_os("FAKE_CLAUDE_FAIL_START").is_some() {
+        std::process::exit(1);
+    }
+    if std::env::var_os("FAKE_CLAUDE_MISSING_SESSION").is_some()
+        && args.iter().any(|a| a == "--resume")
+    {
+        eprintln!("No conversation found with session ID: {session_id}");
+        let result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+            "num_turns": 0, "session_id": session_id});
+        println!("{result}");
+        std::process::exit(1);
+    }
 
     let mut out = io::stdout().lock();
     let init = json!({"type": "system", "subtype": "init", "session_id": session_id, "tools": []});

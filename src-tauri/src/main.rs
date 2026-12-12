@@ -79,7 +79,9 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 #[cfg(not(test))]
 mod chat {
     use parti_lib::claude::events::ChatEvent;
-    use parti_lib::claude::session::{app_data_dir, python_command, Session, SessionOptions};
+    use parti_lib::claude::session::{
+        app_data_dir, python_command, Outcome, Session, SessionOptions,
+    };
     use parti_lib::hooks::{
         set_read_only_tools, status_of, AskRequest, Board, Decision, HookServer, Status,
     };
@@ -93,6 +95,9 @@ mod chat {
     use std::time::Duration;
     use tauri::{AppHandle, Builder, Emitter, Manager, State, Wry};
     use uuid::Uuid;
+
+    /// Shown when Claude did not start (the session is kept).
+    const DID_NOT_START: &str = "Claude לא התחיל. נסו לשלוח שוב.";
 
     /// One chat: the app's hook server, and the `claude` session (started by the first message).
     pub struct Chat {
@@ -163,25 +168,37 @@ mod chat {
             .map_err(|_| "the chat is not available".to_string())?;
         let id = chat.session_id.to_string();
         let running = chat.session.is_some() && chat.hooks.status(&id) != Status::Exited;
-        if !running {
-            chat.session = None;
-            let options = SessionOptions {
-                folder: chat.folder.clone(),
-                session_id: chat.session_id,
-                resume: chat.started,
-            };
-            // `started` is set only when Claude confirms the session (see `forward`).
-            let resumed = chat.started;
-            let mut session = Session::start(options, &chat.hooks);
-            let events = session.events();
-            let board = chat.hooks.board();
-            std::thread::spawn(move || forward(&app, &events, &board, &id, resumed));
-            chat.session = Some(session);
-        }
-        if let Some(session) = chat.session.as_mut() {
-            session.send(&text);
+        if running {
+            if let Some(session) = chat.session.as_mut() {
+                session.send(&text);
+            }
+        } else {
+            launch(&app, &mut chat, &text);
         }
         Ok(())
+    }
+
+    /// Starts `claude` for the chat's project (resuming it if it has started) and sends the
+    /// message. `started` is set only when Claude confirms the session (see `forward`).
+    fn launch(app: &AppHandle, chat: &mut Chat, text: &str) {
+        chat.session = None;
+        let id = chat.session_id.to_string();
+        let resumed = chat.started;
+        let options = SessionOptions {
+            folder: chat.folder.clone(),
+            session_id: chat.session_id,
+            resume: resumed,
+        };
+        let mut session = Session::start(options, &chat.hooks);
+        let events = session.events();
+        let outcome = session.outcome();
+        let board = chat.hooks.board();
+        let (app, text_again) = (app.clone(), text.to_string());
+        std::thread::spawn(move || {
+            forward(&app, &events, &board, &id, resumed, &outcome, text_again)
+        });
+        session.send(text);
+        chat.session = Some(session);
     }
 
     /// Which step of the first-run setup the person is on. Runs off the main thread.
@@ -332,6 +349,8 @@ mod chat {
         board: &Board,
         session: &str,
         resumed: bool,
+        outcome: &Outcome,
+        text: String,
     ) {
         let mut shown: Option<Status> = None;
         let mut confirmed = false;
@@ -369,16 +388,24 @@ mod chat {
                 }
             }
             if closed {
-                // A resume that never got going: the session is gone. Start the project afresh
-                // (new session id, same folder) so it does not fail on every launch.
-                if let (Some(id), true) = (uuid, projects::resume_failed(resumed, confirmed)) {
-                    if let Ok(Some(fresh)) = projects::restart_fresh(id) {
-                        if let Ok(mut chat) = app.state::<ChatState>().lock() {
-                            if chat.session_id == id {
-                                chat.session_id = fresh.session_id;
-                                chat.started = false;
+                // Only Claude's own "no conversation found" on a resume starts the project
+                // afresh (new session id, same folder) and sends the message again; any other
+                // failure keeps the session and tells the person.
+                if let Some(id) = uuid {
+                    match projects::after_close(id, resumed, confirmed, outcome) {
+                        Ok(projects::AfterClose::StartFresh(fresh)) => {
+                            if let Ok(mut chat) = app.state::<ChatState>().lock() {
+                                if chat.session_id == id {
+                                    chat.session_id = fresh.session_id;
+                                    chat.started = false;
+                                    launch(app, &mut chat, &text);
+                                }
                             }
                         }
+                        Ok(projects::AfterClose::DidNotStart) | Err(_) => {
+                            let _ = app.emit("chat:notice", DID_NOT_START);
+                        }
+                        Ok(projects::AfterClose::Nothing) => {}
                     }
                 }
                 break;
