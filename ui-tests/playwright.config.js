@@ -3,6 +3,9 @@ const { defineConfig } = require("@playwright/test");
 const port = 4173;
 
 module.exports = defineConfig({
+  // One worker on CI: cold starts of the static server time out when several pages load at once.
+  workers: process.env.CI ? 1 : undefined,
+  retries: process.env.CI ? 1 : 0,
   testDir: "tests",
   reporter: [["list"]],
   use: {
