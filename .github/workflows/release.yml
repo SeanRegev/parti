@@ -77,7 +77,7 @@ jobs:
           releaseName: Parti __VERSION__
           releaseBody: |
             Download Parti:
-            - Mac: the .dmg file. The first time, right-click Parti and choose Open (it isn't signed by Apple yet).
+            - Mac: the .dmg file. Drag Parti to Applications and open it. The first time, the Mac says it can't verify Parti (it isn't signed by Apple yet): click Done, then open System Settings → Privacy & Security, scroll down and click Open Anyway. You only do this once.
             - Windows: the -setup.exe file. If Windows says it protected your PC, click More info, then Run anyway.
           releaseDraft: true
           prerelease: false
