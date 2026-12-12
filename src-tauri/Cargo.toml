@@ -36,6 +36,10 @@ name = "fake_claude"
 required-features = ["fakes"]
 
 [[test]]
+name = "chat_flow"
+required-features = ["fakes"]
+
+[[test]]
 name = "keeper"
 required-features = ["fakes"]
 

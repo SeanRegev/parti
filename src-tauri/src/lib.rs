@@ -2,6 +2,7 @@
 //! stream-json output, and (in later tasks) runs the sessions, hooks and setup.
 
 pub mod bundled;
+pub mod chat;
 pub mod claude;
 pub mod hooks;
 pub mod keeper;

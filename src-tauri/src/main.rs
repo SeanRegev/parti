@@ -75,42 +75,56 @@ pub fn with_single_instance<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// The chat's commands and event forwarding: the screen calls the commands, and the app sends it
-/// `chat:event`, `chat:status` and `chat:ask`.
+/// `chat:event`, `chat:status`, `chat:notice` and `chat:ask`. The logic is in `parti_lib::chat`.
 #[cfg(not(test))]
 mod chat {
+    use parti_lib::chat::{self as lib_chat, Chat, Screen, SharedChat};
     use parti_lib::claude::events::ChatEvent;
-    use parti_lib::claude::session::{
-        app_data_dir, python_command, Outcome, Session, SessionOptions,
-    };
-    use parti_lib::hooks::{
-        set_read_only_tools, status_of, AskRequest, Board, Decision, HookServer, Status,
-    };
-    use parti_lib::keeper::{AppState, DoneTracker, Keeper};
+    use parti_lib::claude::session::{python_command, Launch};
+    use parti_lib::hooks::{set_read_only_tools, AskRequest, Decision, HookServer, Status};
+    use parti_lib::keeper::{AppState, Keeper};
     use parti_lib::projects::{self, Project};
     use parti_lib::setup;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::sync::Mutex;
-    use std::time::Duration;
+    use std::sync::Arc;
     use tauri::{AppHandle, Builder, Emitter, Manager, State, Wry};
     use uuid::Uuid;
 
-    /// Shown when Claude did not start (the session is kept).
-    const DID_NOT_START: &str = "Claude לא התחיל. נסו לשלוח שוב.";
+    /// The chat, shared by the commands and the threads that follow `claude`.
+    pub struct ChatState(SharedChat);
 
-    /// One chat: the app's hook server, and the `claude` session (started by the first message).
-    pub struct Chat {
-        hooks: HookServer,
-        folder: PathBuf,
-        session_id: Uuid,
-        started: bool,
-        session: Option<Session>,
+    /// The app's window as the chat's screen.
+    struct AppScreen(AppHandle);
+
+    impl Screen for AppScreen {
+        fn event(&self, event: &ChatEvent) {
+            let _ = self.0.emit("chat:event", event);
+        }
+        fn status(&self, status: Status) {
+            let _ = self.0.emit("chat:status", status);
+        }
+        fn notice(&self, text: &str) {
+            let _ = self.0.emit("chat:notice", text);
+        }
+        fn claude_done(&self) {
+            // Claude is done (or gone): end live mode so the blue frame goes away.
+            std::thread::spawn(|| {
+                Keeper::from_env(&python_command()).done();
+            });
+        }
     }
 
-    pub type ChatState = Mutex<Chat>;
+    fn screen(app: &AppHandle) -> Arc<dyn Screen> {
+        Arc::new(AppScreen(app.clone()))
+    }
 
-    /// Adds the chat state and its commands to the app.
+    /// The free chat, in the system's Documents folder.
+    fn free_chat(app: &AppHandle) -> Project {
+        projects::free_chat(app.path().document_dir().ok())
+    }
+
+    /// Adds the chat state and its commands to the app. The chat starts as the free chat.
     pub fn install(builder: Builder<Wry>) -> Builder<Wry> {
         builder
             .invoke_handler(tauri::generate_handler![
@@ -122,13 +136,13 @@ mod chat {
                 setup_state,
                 install_claude,
                 sign_in,
-                mac_permission_cards,
+                mac_permissions,
                 open_setting,
-                confirm_mac_permissions,
                 add_project,
                 list_projects,
                 remove_project,
-                open_project
+                open_project,
+                current_chat
             ])
             .setup(|app| {
                 let hooks = HookServer::start();
@@ -142,63 +156,22 @@ mod chat {
                 hooks.set_asker(move |request: &AskRequest| {
                     let _ = handle.emit("chat:ask", request);
                 });
-                let folder = app_data_dir().join("chat");
-                let _ = std::fs::create_dir_all(&folder);
-                app.manage(Mutex::new(Chat {
+                let free = free_chat(app.handle());
+                let chat = Chat::new(
                     hooks,
-                    folder,
-                    session_id: Uuid::new_v4(),
-                    started: false,
-                    session: None,
-                }));
+                    &free,
+                    projects::projects_file(),
+                    Arc::new(Launch::for_app),
+                );
+                app.manage(ChatState(chat.shared()));
                 Ok(())
             })
     }
 
-    /// Sends one message. The first message (or the first after the process ended) starts `claude`;
-    /// later ones continue the same conversation.
+    /// Sends one message. The first message (or the first after the process ended) starts `claude`.
     #[tauri::command]
-    fn send_message(
-        app: AppHandle,
-        chat: State<'_, ChatState>,
-        text: String,
-    ) -> Result<(), String> {
-        let mut chat = chat
-            .lock()
-            .map_err(|_| "the chat is not available".to_string())?;
-        let id = chat.session_id.to_string();
-        let running = chat.session.is_some() && chat.hooks.status(&id) != Status::Exited;
-        if running {
-            if let Some(session) = chat.session.as_mut() {
-                session.send(&text);
-            }
-        } else {
-            launch(&app, &mut chat, &text);
-        }
-        Ok(())
-    }
-
-    /// Starts `claude` for the chat's project (resuming it if it has started) and sends the
-    /// message. `started` is set only when Claude confirms the session (see `forward`).
-    fn launch(app: &AppHandle, chat: &mut Chat, text: &str) {
-        chat.session = None;
-        let id = chat.session_id.to_string();
-        let resumed = chat.started;
-        let options = SessionOptions {
-            folder: chat.folder.clone(),
-            session_id: chat.session_id,
-            resume: resumed,
-        };
-        let mut session = Session::start(options, &chat.hooks);
-        let events = session.events();
-        let outcome = session.outcome();
-        let board = chat.hooks.board();
-        let (app, text_again) = (app.clone(), text.to_string());
-        std::thread::spawn(move || {
-            forward(&app, &events, &board, &id, resumed, &outcome, text_again)
-        });
-        session.send(text);
-        chat.session = Some(session);
+    fn send_message(app: AppHandle, chat: State<'_, ChatState>, text: String) {
+        lib_chat::send(&chat.0, &screen(&app), &text);
     }
 
     /// Which step of the first-run setup the person is on. Runs off the main thread.
@@ -227,9 +200,10 @@ mod chat {
             .map_err(|e| e.to_string())
     }
 
+    /// The Mac permissions to offer in the apps panel (none elsewhere).
     #[tauri::command]
-    fn mac_permission_cards() -> Vec<setup::PermissionCard> {
-        setup::mac_permission_cards()
+    fn mac_permissions() -> Vec<setup::MacPermission> {
+        setup::mac_permissions()
     }
 
     #[tauri::command]
@@ -237,14 +211,14 @@ mod chat {
         setup::open_setting(&id).map_err(|e| e.to_string())
     }
 
+    /// Adds the folder as a project (the same folder again is the same project) and makes it
+    /// the chat.
     #[tauri::command]
-    fn confirm_mac_permissions() -> Result<(), String> {
-        setup::confirm_mac_permissions().map_err(|e| e.to_string())
-    }
-
-    #[tauri::command]
-    fn add_project(folder: String) -> Result<Project, String> {
-        projects::add_project(&PathBuf::from(folder.trim())).map_err(|e| e.to_string())
+    fn add_project(chat: State<'_, ChatState>, folder: String) -> Result<Project, String> {
+        let project =
+            projects::add_project(&PathBuf::from(folder.trim())).map_err(|e| e.to_string())?;
+        lock(&chat).switch_to(&project);
+        Ok(project)
     }
 
     #[tauri::command]
@@ -252,14 +226,30 @@ mod chat {
         projects::list_projects()
     }
 
-    /// Takes the project off the list; the folder stays.
+    /// The session of the chat on screen.
     #[tauri::command]
-    fn remove_project(session_id: String) -> Result<(), String> {
-        let id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
-        projects::remove_project(id).map_err(|e| e.to_string())
+    fn current_chat(chat: State<'_, ChatState>) -> String {
+        lock(&chat).session_id().to_string()
     }
 
-    /// Makes this project the chat: its folder and its one session, resumed if it has started.
+    /// Takes the project off the list; the folder stays. If it was the chat on screen, the
+    /// free chat comes back.
+    #[tauri::command]
+    fn remove_project(
+        app: AppHandle,
+        chat: State<'_, ChatState>,
+        session_id: String,
+    ) -> Result<(), String> {
+        let id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+        projects::remove_project(id).map_err(|e| e.to_string())?;
+        let mut chat = lock(&chat);
+        if chat.session_id() == id {
+            chat.switch_to(&free_chat(&app));
+        }
+        Ok(())
+    }
+
+    /// Makes this project (or the free chat) the chat: its folder and its one session.
     #[tauri::command]
     fn open_project(chat: State<'_, ChatState>, session_id: String) -> Result<(), String> {
         let id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
@@ -267,17 +257,12 @@ mod chat {
             .into_iter()
             .find(|p| p.session_id == id)
             .ok_or_else(|| "הפרויקט לא נמצא".to_string())?;
-        let mut chat = chat
-            .lock()
-            .map_err(|_| "the chat is not available".to_string())?;
-        chat.hooks.deny_pending();
-        if let Some(mut session) = chat.session.take() {
-            session.stop();
-        }
-        chat.folder = project.folder;
-        chat.session_id = project.session_id;
-        chat.started = project.started;
+        lock(&chat).switch_to(&project);
         Ok(())
+    }
+
+    fn lock<'a>(chat: &'a State<'_, ChatState>) -> std::sync::MutexGuard<'a, Chat> {
+        chat.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Gives the person's answer to a change that waits for it.
@@ -287,33 +272,23 @@ mod chat {
         id: String,
         allow: bool,
     ) -> Result<(), String> {
-        let chat = chat
-            .lock()
-            .map_err(|_| "the chat is not available".to_string())?;
         let decision = if allow {
             Decision::Allow
         } else {
             Decision::Deny
         };
-        if chat.hooks.answer(&id, decision) {
+        if lock(&chat).hooks().answer(&id, decision) {
             Ok(())
         } else {
-            Err("that change is no longer waiting".to_string())
+            Err("השינוי הזה כבר לא מחכה.".to_string())
         }
     }
 
     /// Stops the turn: waiting changes are refused and the process ends. The next message resumes
     /// the same conversation.
     #[tauri::command]
-    fn stop_turn(chat: State<'_, ChatState>) -> Result<(), String> {
-        let mut chat = chat
-            .lock()
-            .map_err(|_| "the chat is not available".to_string())?;
-        chat.hooks.deny_pending();
-        if let Some(mut session) = chat.session.take() {
-            session.stop();
-        }
-        Ok(())
+    fn stop_turn(chat: State<'_, ChatState>) {
+        lock(&chat).stop();
     }
 
     /// Every app's state for the panel. The keeper runs off the main thread.
@@ -339,78 +314,6 @@ mod chat {
         })
         .await
         .map_err(|e| e.to_string())
-    }
-
-    /// Sends the chat's events to the screen, and the status whenever it changes, until the
-    /// session's event stream closes.
-    fn forward(
-        app: &AppHandle,
-        events: &Receiver<ChatEvent>,
-        board: &Board,
-        session: &str,
-        resumed: bool,
-        outcome: &Outcome,
-        text: String,
-    ) {
-        let mut shown: Option<Status> = None;
-        let mut confirmed = false;
-        let uuid = Uuid::parse_str(session).ok();
-        let mut tracker = DoneTracker::default();
-        loop {
-            let closed = match events.recv_timeout(Duration::from_millis(200)) {
-                Ok(event) => {
-                    if let (Some(id), false) = (uuid, confirmed) {
-                        if matches!(event, ChatEvent::Init { .. }) {
-                            confirmed = true;
-                            let _ = projects::confirm_started(id, &event);
-                            if let Ok(mut chat) = app.state::<ChatState>().lock() {
-                                if chat.session_id == id {
-                                    chat.started = true;
-                                }
-                            }
-                        }
-                    }
-                    let _ = app.emit("chat:event", event);
-                    false
-                }
-                Err(RecvTimeoutError::Timeout) => false,
-                Err(RecvTimeoutError::Disconnected) => true,
-            };
-            let now = status_of(board, session);
-            if shown != Some(now) {
-                shown = Some(now);
-                let _ = app.emit("chat:status", now);
-                // Claude is done (or gone): end live mode so the blue frame goes away.
-                if tracker.should_end_live(now) {
-                    std::thread::spawn(|| {
-                        Keeper::from_env(&python_command()).done();
-                    });
-                }
-            }
-            if closed {
-                // Only Claude's own "no conversation found" on a resume starts the project
-                // afresh (new session id, same folder) and sends the message again; any other
-                // failure keeps the session and tells the person.
-                if let Some(id) = uuid {
-                    match projects::after_close(id, resumed, confirmed, outcome) {
-                        Ok(projects::AfterClose::StartFresh(fresh)) => {
-                            if let Ok(mut chat) = app.state::<ChatState>().lock() {
-                                if chat.session_id == id {
-                                    chat.session_id = fresh.session_id;
-                                    chat.started = false;
-                                    launch(app, &mut chat, &text);
-                                }
-                            }
-                        }
-                        Ok(projects::AfterClose::DidNotStart) | Err(_) => {
-                            let _ = app.emit("chat:notice", DID_NOT_START);
-                        }
-                        Ok(projects::AfterClose::Nothing) => {}
-                    }
-                }
-                break;
-            }
-        }
     }
 }
 

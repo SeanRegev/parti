@@ -3,8 +3,10 @@
 //! - Session id: the value after `--session-id` or `--resume` in its arguments, else
 //!   `FAKE_CLAUDE_SESSION_ID`, else `fake-session-1`. Prints an `init` line at start.
 //! - `FAKE_CLAUDE_MISSING_SESSION`, `FAKE_CLAUDE_FAIL_START`: startup failures (see `main`).
+//! - `FAKE_CLAUDE_STDERR`: printed on stderr at start.
 //! - `FAKE_CLAUDE_CRASH` set: exits (code 1) right after the `init` line, like a dying process.
-//! - `FAKE_CLAUDE_RECORD` set: writes the arguments and a few environment values to that file as JSON,
+//! - `FAKE_CLAUDE_RECORD` set: writes the arguments, the working folder and a few environment values
+//!   to that file as JSON,
 //!   so tests can check what the app launched it with.
 //! - For every stdin line of type `user`, prints the next turn from the script file
 //!   named in `FAKE_CLAUDE_SCRIPT`. Turns are separated by a line `---`.
@@ -37,6 +39,10 @@ fn main() {
     // `FAKE_CLAUDE_MISSING_SESSION` (only when resuming): what Claude Code 2.1.345 does for an
     // unknown session id: the line on stderr, one error result on stdout, no init, exit 1.
     // `FAKE_CLAUDE_FAIL_START` (any start): exit 1 at once with nothing on stdout.
+    // `FAKE_CLAUDE_STDERR`: a line on stderr at start, as Claude prints its own problems.
+    if let Ok(text) = std::env::var("FAKE_CLAUDE_STDERR") {
+        eprintln!("{text}");
+    }
     if std::env::var_os("FAKE_CLAUDE_FAIL_START").is_some() {
         std::process::exit(1);
     }
@@ -114,10 +120,14 @@ fn record_launch(args: &[String]) {
         "CLAUDECODE",
         "ARCHAPP_URL",
         "ARCHAPP_TOKEN",
+        "PATH",
     ] {
         env.insert(key.to_string(), json!(std::env::var(key).ok()));
     }
-    let record = json!({"args": &args[1..], "env": env});
+    let cwd = std::env::current_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let record = json!({"args": &args[1..], "env": env, "cwd": cwd});
     let _ = std::fs::write(path, record.to_string());
 }
 

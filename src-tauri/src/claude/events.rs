@@ -27,6 +27,11 @@ pub enum ChatEvent {
         #[serde(serialize_with = "pictures_as_base64")]
         images: Vec<Vec<u8>>,
     },
+    /// The turn ended in an error Claude reported (for example signed out, or the usage limit).
+    /// `message` is Claude's own words; the app turns it into a plain line before showing it.
+    TurnFailed {
+        message: String,
+    },
     TurnDone {
         input_tokens: u64,
         output_tokens: u64,
@@ -73,7 +78,7 @@ pub fn parse_events(line: &str) -> Vec<ChatEvent> {
         Some("system") => parse_system(&value),
         Some("assistant") => parse_assistant(&value),
         Some("user") => parse_user(&value),
-        Some("result") => vec![parse_result(&value)],
+        Some("result") => parse_result(&value),
         Some("rate_limit_event") => vec![parse_limits(&value)],
         _ => vec![ChatEvent::Other],
     }
@@ -139,7 +144,27 @@ fn parse_user(value: &Value) -> Vec<ChatEvent> {
     }
 }
 
-fn parse_result(value: &Value) -> ChatEvent {
+/// A result line: `TurnDone`, after a `TurnFailed` when Claude reports an error. A failed start
+/// of a resumed session (`error_during_execution` with no turns) is not a failed turn: the app
+/// decides about it when the process ends.
+fn parse_result(value: &Value) -> Vec<ChatEvent> {
+    let mut events = Vec::new();
+    let is_error = value.get("is_error").and_then(Value::as_bool) == Some(true);
+    let subtype = str_field(value, "subtype");
+    let failed_start = subtype == "error_during_execution"
+        && value.get("num_turns").and_then(Value::as_u64) == Some(0);
+    if (is_error || subtype.starts_with("error")) && !failed_start {
+        let mut message = str_field(value, "result");
+        if message.is_empty() {
+            message = subtype;
+        }
+        events.push(ChatEvent::TurnFailed { message });
+    }
+    events.push(turn_done(value));
+    events
+}
+
+fn turn_done(value: &Value) -> ChatEvent {
     let usage = value.get("usage");
     let count = |key: &str| {
         usage
@@ -223,6 +248,33 @@ fn result_images(content: Option<&Value>) -> Vec<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn error_result_is_a_failed_turn() {
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1}"#;
+        let events = parse_events(line);
+        assert_eq!(
+            events[0],
+            ChatEvent::TurnFailed {
+                message: "Not logged in · Please run /login".to_string()
+            }
+        );
+        assert!(matches!(events[1], ChatEvent::TurnDone { .. }));
+        let no_text =
+            parse_events(r#"{"type":"result","subtype":"error_max_turns","num_turns":3}"#);
+        assert_eq!(
+            no_text[0],
+            ChatEvent::TurnFailed {
+                message: "error_max_turns".to_string()
+            }
+        );
+        // A resume of a missing session is decided when the process ends, not shown as a turn.
+        let missing = parse_events(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0}"#,
+        );
+        assert_eq!(missing.len(), 1);
+        assert!(matches!(missing[0], ChatEvent::TurnDone { .. }));
+    }
 
     const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"C:\\work","session_id":"2b32-aaaa","tools":["Read","Glob","mcp__arch-apps__apps_status"]}"#;
 

@@ -1,4 +1,5 @@
-//! Projects: one chat per project folder. Saved as JSON in the app's data folder, written
+//! Projects: one chat per project folder, plus the free chat ("שיחה חופשית"), which is always
+//! first, always there and cannot be removed; it works in `Documents/Parti`. Saved as JSON in the app's data folder, written
 //! atomically (temp file, then rename). Removing a project never touches the folder itself.
 
 use crate::claude::events::ChatEvent;
@@ -18,6 +19,76 @@ pub struct Project {
     /// (`--resume <session_id>`) instead of starting a new one.
     #[serde(default)]
     pub started: bool,
+    /// `true` for the free chat: always on the list, first, and never removed.
+    #[serde(default)]
+    pub free: bool,
+}
+
+/// The free chat's name on the list.
+pub const FREE_CHAT_NAME: &str = "שיחה חופשית";
+
+/// The free chat's folder: `Parti` in the person's Documents folder.
+pub fn free_chat_folder(documents: &Path) -> PathBuf {
+    documents.join("Parti")
+}
+
+/// Makes sure the free chat exists in `folder` (created if missing) and is on the list, first.
+/// Its session is kept; if the folder moved, the entry follows it.
+pub fn ensure_free_chat_in(file: &Path, folder: &Path) -> io::Result<Project> {
+    std::fs::create_dir_all(folder)?;
+    let mut projects = list_projects_in(file);
+    if let Some(found) = projects.iter_mut().find(|p| p.free) {
+        if found.folder != folder {
+            found.folder = folder.to_path_buf();
+            let updated = found.clone();
+            save(file, &projects)?;
+            return Ok(updated);
+        }
+        return Ok(found.clone());
+    }
+    let free = Project {
+        name: FREE_CHAT_NAME.to_string(),
+        folder: folder.to_path_buf(),
+        session_id: Uuid::new_v4(),
+        started: false,
+        free: true,
+    };
+    projects.insert(0, free.clone());
+    save(file, &projects)?;
+    Ok(free)
+}
+
+/// The free chat the app opens with: in `Documents/Parti` when it can be made, else in
+/// `fallback` (the app's own folder). Never fails: if nothing can be saved, the chat still works
+/// for this run.
+pub fn free_chat_in(file: &Path, documents: Option<&Path>, fallback: &Path) -> Project {
+    if let Some(documents) = documents {
+        if let Ok(free) = ensure_free_chat_in(file, &free_chat_folder(documents)) {
+            return free;
+        }
+    }
+    ensure_free_chat_in(file, fallback).unwrap_or_else(|_| Project {
+        name: FREE_CHAT_NAME.to_string(),
+        folder: fallback.to_path_buf(),
+        session_id: Uuid::new_v4(),
+        started: false,
+        free: true,
+    })
+}
+
+/// The free chat on this machine. `documents` is the system's Documents folder when known;
+/// otherwise `~/Documents`.
+pub fn free_chat(documents: Option<PathBuf>) -> Project {
+    let documents = documents.or_else(|| {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|home| PathBuf::from(home).join("Documents"))
+    });
+    free_chat_in(
+        &projects_file(),
+        documents.as_deref(),
+        &crate::claude::session::app_data_dir().join("chat"),
+    )
 }
 
 /// The file with the list of projects.
@@ -25,15 +96,18 @@ pub fn projects_file() -> PathBuf {
     crate::claude::session::app_data_dir().join("projects.json")
 }
 
-/// Reads the list. A missing or unreadable file is an empty list.
+/// Reads the list, the free chat first. A missing or unreadable file is an empty list.
 /// A file that cannot be read as a list is moved aside to `projects.json.bad`, so the next
 /// write never overwrites it.
 pub fn list_projects_in(file: &Path) -> Vec<Project> {
     let Ok(text) = std::fs::read_to_string(file) else {
         return Vec::new();
     };
-    match serde_json::from_str(&text) {
-        Ok(projects) => projects,
+    match serde_json::from_str::<Vec<Project>>(&text) {
+        Ok(mut projects) => {
+            projects.sort_by_key(|p| !p.free);
+            projects
+        }
         Err(_) => {
             let _ = std::fs::rename(file, file.with_extension("json.bad"));
             Vec::new()
@@ -70,6 +144,7 @@ pub fn add_project_in(file: &Path, folder: &Path) -> io::Result<Project> {
         folder: folder.to_path_buf(),
         session_id: Uuid::new_v4(),
         started: false,
+        free: false,
     };
     projects.push(project.clone());
     save(file, &projects)?;
@@ -145,10 +220,11 @@ pub fn restart_fresh_in(file: &Path, session_id: Uuid) -> io::Result<Option<Proj
     Ok(Some(updated))
 }
 
-/// Takes a project off the list. The folder and its files stay where they are.
+/// Takes a project off the list. The folder and its files stay where they are. The free chat
+/// is never taken off.
 pub fn remove_project_in(file: &Path, session_id: Uuid) -> io::Result<()> {
     let mut projects = list_projects_in(file);
-    projects.retain(|p| p.session_id != session_id);
+    projects.retain(|p| p.free || p.session_id != session_id);
     save(file, &projects)
 }
 
@@ -302,5 +378,55 @@ mod tests {
     #[test]
     fn default_file_is_in_the_data_dir() {
         assert!(projects_file().ends_with("projects.json"));
+    }
+
+    #[test]
+    fn free_chat_is_first_kept_and_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data").join("projects.json");
+        let project_folder = dir.path().join("בית");
+        std::fs::create_dir(&project_folder).unwrap();
+        // A project added before the free chat existed still comes after it.
+        let project = add_project_in(&file, &project_folder).unwrap();
+        let documents = dir.path().join("Documents");
+        let free = free_chat_in(&file, Some(&documents), &dir.path().join("fallback"));
+        assert!(free.free);
+        assert_eq!(free.name, FREE_CHAT_NAME);
+        assert_eq!(free.folder, documents.join("Parti"));
+        assert!(free.folder.is_dir(), "the folder is made");
+        let listed = list_projects_in(&file);
+        assert_eq!(listed, vec![free.clone(), project.clone()]);
+        // The same free chat (same session) next time, and it cannot be removed.
+        mark_started_in(&file, free.session_id).unwrap();
+        let again = free_chat_in(&file, Some(&documents), &dir.path().join("fallback"));
+        assert_eq!(again.session_id, free.session_id);
+        assert!(again.started, "free chat resumes after a restart");
+        remove_project_in(&file, free.session_id).unwrap();
+        remove_project_in(&file, project.session_id).unwrap();
+        assert_eq!(list_projects_in(&file), vec![again.clone()]);
+        // Picking the free chat's own folder as a project gives the free chat.
+        assert_eq!(add_project_in(&file, &free.folder).unwrap(), again);
+    }
+
+    #[test]
+    fn free_chat_follows_a_moved_folder_and_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("projects.json");
+        let first = free_chat_in(&file, Some(&dir.path().join("a")), dir.path());
+        let moved = free_chat_in(&file, Some(&dir.path().join("b")), dir.path());
+        assert_eq!(moved.session_id, first.session_id);
+        assert_eq!(moved.folder, dir.path().join("b").join("Parti"));
+        // Documents cannot be used (a file stands where the folder should be): the fallback.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, b"x").unwrap();
+        let fallback = dir.path().join("fallback");
+        let free = free_chat_in(&file, Some(&blocked), &fallback);
+        assert_eq!(free.folder, fallback);
+        assert_eq!(free.session_id, first.session_id);
+        // Nothing can be saved at all: the chat still works for this run.
+        let nowhere = blocked.join("x");
+        let alone = free_chat_in(&nowhere.join("p.json"), None, &nowhere);
+        assert!(alone.free);
+        assert_eq!(alone.folder, nowhere);
     }
 }

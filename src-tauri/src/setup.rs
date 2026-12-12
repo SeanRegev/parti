@@ -1,4 +1,5 @@
-//! First-run setup without a terminal: install Claude, sign in, the Mac permissions, ready.
+//! First-run setup without a terminal: install Claude, sign in, ready. The Mac permissions are
+//! not a step: they are offered, never required, in the apps panel (`mac_permissions`).
 //! Every outside command goes through `Runner`, so tests never install, sign in or open
 //! System Settings for real. `ARCHAPP_CLAUDE` still points the app at a stand-in `claude`.
 //!
@@ -8,8 +9,9 @@
 //! browser shows); the signed-in check is `claude auth status`. All of them run without
 //! `ANTHROPIC_API_KEY` and `CLAUDECODE`, because a key there overrides the claude.ai sign-in.
 
+use crate::claude::locate::child_path;
 use crate::claude::locate::find_claude;
-use crate::claude::session::{app_data_dir, STRIPPED_ENV};
+use crate::claude::session::STRIPPED_ENV;
 use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -22,7 +24,6 @@ use std::time::{Duration, Instant};
 pub enum SetupStep {
     InstallClaude,
     SignIn,
-    MacPermissions,
     Ready,
 }
 
@@ -82,6 +83,19 @@ impl SystemRunner {
         for name in STRIPPED_ENV {
             command.env_remove(name);
         }
+        // A Mac app opened from Finder has almost no PATH: give the program the full one.
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        command.env(
+            "PATH",
+            child_path(
+                Path::new(program),
+                std::env::var_os("PATH").as_deref(),
+                home.as_deref(),
+                cfg!(windows),
+            ),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -127,24 +141,12 @@ impl Runner for SystemRunner {
 pub trait SetupEnv {
     fn claude(&self) -> Option<PathBuf>;
     fn signed_in(&self, claude: &Path) -> bool;
-    fn is_mac(&self) -> bool;
-    fn mac_permissions_confirmed(&self) -> bool;
 }
 
-/// The real machine, with outside commands going through `runner` and the app's own
-/// marker file in `data_dir`.
+/// The real machine, with outside commands going through `runner`.
 pub struct RealEnv<'a> {
     pub runner: &'a dyn Runner,
-    pub data_dir: PathBuf,
 }
-
-impl RealEnv<'_> {
-    fn marker(&self) -> PathBuf {
-        self.data_dir.join(MAC_MARKER)
-    }
-}
-
-const MAC_MARKER: &str = "mac-permissions-done";
 
 impl SetupEnv for RealEnv<'_> {
     fn claude(&self) -> Option<PathBuf> {
@@ -152,12 +154,6 @@ impl SetupEnv for RealEnv<'_> {
     }
     fn signed_in(&self, claude: &Path) -> bool {
         signed_in_with(self.runner, claude)
-    }
-    fn is_mac(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-    fn mac_permissions_confirmed(&self) -> bool {
-        self.marker().is_file()
     }
 }
 
@@ -177,16 +173,13 @@ pub fn signed_in_with(runner: &dyn Runner, claude: &Path) -> bool {
     }
 }
 
-/// The step the person is on.
+/// The step the person is on: install Claude, then sign in, then ready. Nothing else blocks.
 pub fn setup_step(env: &dyn SetupEnv) -> SetupStep {
     let Some(claude) = env.claude() else {
         return SetupStep::InstallClaude;
     };
     if !env.signed_in(&claude) {
         return SetupStep::SignIn;
-    }
-    if env.is_mac() && !env.mac_permissions_confirmed() {
-        return SetupStep::MacPermissions;
     }
     SetupStep::Ready
 }
@@ -195,7 +188,6 @@ pub fn setup_step(env: &dyn SetupEnv) -> SetupStep {
 pub fn setup_state() -> SetupStep {
     setup_step(&RealEnv {
         runner: &SystemRunner,
-        data_dir: app_data_dir(),
     })
 }
 
@@ -249,14 +241,12 @@ pub fn sign_in() -> Result<(), SetupError> {
     sign_in_with(&SystemRunner, &claude)
 }
 
-/// One permission card on the Mac screen.
+/// One Mac permission, as one line in the apps panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PermissionCard {
+pub struct MacPermission {
     pub id: &'static str,
     pub title: &'static str,
     pub why: &'static str,
-    /// The picture shown on the card (a labelled placeholder until real screenshots exist).
-    pub picture: &'static str,
     /// The exact System Settings pane.
     pub url: &'static str,
 }
@@ -266,39 +256,54 @@ pub const AUTOMATION_URL: &str =
 pub const SCREEN_RECORDING_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
-/// One card per permission: Automation for each Adobe app, Screen Recording for AutoCAD pictures.
-pub fn mac_permission_cards() -> Vec<PermissionCard> {
-    let automation = |id, title| PermissionCard {
-        id,
-        title,
-        why: "כדי ש-Parti יוכל לעבוד בתוכנה הזאת, סמנו אותה תחת Parti.",
-        picture: "placeholder:automation",
-        url: AUTOMATION_URL,
-    };
+/// The id of the Automation permission (the Adobe apps).
+pub const AUTOMATION: &str = "automation";
+/// The id of the Screen Recording permission (pictures from AutoCAD).
+pub const SCREEN_RECORDING: &str = "screen-recording";
+
+/// Every Mac permission Parti can use: Screen Recording for AutoCAD pictures, Automation for the
+/// Adobe apps.
+pub fn all_mac_permissions() -> Vec<MacPermission> {
     vec![
-        automation("automation-illustrator", "שליטה ב-Illustrator"),
-        automation("automation-indesign", "שליטה ב-InDesign"),
-        automation("automation-photoshop", "שליטה ב-Photoshop"),
-        PermissionCard {
-            id: "screen-recording",
-            title: "צילום מסך (תמונות מ-AutoCAD)",
-            why: "כדי שנוכל להראות לכם תמונה של השרטוט, סמנו את Parti.",
-            picture: "placeholder:screen-recording",
+        MacPermission {
+            id: SCREEN_RECORDING,
+            title: "צילום מסך",
+            why: "לתמונות מ-AutoCAD",
             url: SCREEN_RECORDING_URL,
+        },
+        MacPermission {
+            id: AUTOMATION,
+            title: "שליטה בתוכנות",
+            why: "לעבודה ב-Illustrator, InDesign ו-Photoshop",
+            url: AUTOMATION_URL,
         },
     ]
 }
 
-/// Opens the System Settings pane of one card. Only on a Mac.
+/// The permissions to offer: on a Mac all of them, elsewhere none.
+pub fn mac_permissions_for(mac: bool) -> Vec<MacPermission> {
+    if mac {
+        all_mac_permissions()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The permissions to offer on this machine.
+pub fn mac_permissions() -> Vec<MacPermission> {
+    mac_permissions_for(cfg!(target_os = "macos"))
+}
+
+/// Opens the System Settings pane of one permission. Only on a Mac.
 pub fn open_setting_with(runner: &dyn Runner, mac: bool, id: &str) -> Result<(), SetupError> {
     if !mac {
         return Err(SetupError::NotOnMac);
     }
-    let card = mac_permission_cards()
+    let permission = all_mac_permissions()
         .into_iter()
         .find(|c| c.id == id)
         .ok_or(SetupError::UnknownPermission)?;
-    match runner.run("open", &[card.url]) {
+    match runner.run("open", &[permission.url]) {
         Some(r) if r.success => Ok(()),
         _ => Err(SetupError::CouldNotOpen),
     }
@@ -309,16 +314,6 @@ pub fn open_setting(id: &str) -> Result<(), SetupError> {
     open_setting_with(&SystemRunner, cfg!(target_os = "macos"), id)
 }
 
-/// The person says they have gone through the permission cards; the step is done from now on.
-pub fn confirm_mac_permissions_in(data_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(data_dir)?;
-    std::fs::write(data_dir.join(MAC_MARKER), b"done")
-}
-
-pub fn confirm_mac_permissions() -> std::io::Result<()> {
-    confirm_mac_permissions_in(&app_data_dir())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,8 +322,6 @@ mod tests {
     struct FakeEnv {
         claude: Option<PathBuf>,
         signed_in: bool,
-        mac: bool,
-        confirmed: bool,
     }
 
     impl SetupEnv for FakeEnv {
@@ -338,20 +331,12 @@ mod tests {
         fn signed_in(&self, _claude: &Path) -> bool {
             self.signed_in
         }
-        fn is_mac(&self) -> bool {
-            self.mac
-        }
-        fn mac_permissions_confirmed(&self) -> bool {
-            self.confirmed
-        }
     }
 
-    fn env(claude: bool, signed_in: bool, mac: bool, confirmed: bool) -> FakeEnv {
+    fn env(claude: bool, signed_in: bool) -> FakeEnv {
         FakeEnv {
             claude: claude.then(|| PathBuf::from("claude")),
             signed_in,
-            mac,
-            confirmed,
         }
     }
 
@@ -391,35 +376,25 @@ mod tests {
 
     #[test]
     fn setup_reports_missing_claude() {
-        assert_eq!(
-            setup_step(&env(false, false, false, false)),
-            SetupStep::InstallClaude
-        );
+        assert_eq!(setup_step(&env(false, false)), SetupStep::InstallClaude);
     }
 
     #[test]
     fn setup_reports_signed_out() {
-        assert_eq!(setup_step(&env(true, false, true, true)), SetupStep::SignIn);
+        assert_eq!(setup_step(&env(true, false)), SetupStep::SignIn);
     }
 
     #[test]
     fn ready_when_installed_and_signed_in() {
-        assert_eq!(setup_step(&env(true, true, false, false)), SetupStep::Ready);
-        assert_eq!(setup_step(&env(true, true, true, true)), SetupStep::Ready);
-    }
-
-    #[test]
-    fn mac_permissions_step_only_on_mac() {
-        assert_eq!(
-            setup_step(&env(true, true, true, false)),
-            SetupStep::MacPermissions
-        );
-        assert_eq!(setup_step(&env(true, true, false, false)), SetupStep::Ready);
-        // The Mac screen is not asked of someone who is not signed in yet.
-        assert_eq!(
-            setup_step(&env(true, false, true, false)),
-            SetupStep::SignIn
-        );
+        // Installed and signed in is ready, on a Mac too: permissions never block the chat.
+        assert_eq!(setup_step(&env(true, true)), SetupStep::Ready);
+        let steps = serde_json::to_string(&[
+            SetupStep::InstallClaude,
+            SetupStep::SignIn,
+            SetupStep::Ready,
+        ])
+        .unwrap();
+        assert_eq!(steps, r#"["install_claude","sign_in","ready"]"#);
     }
 
     #[test]
@@ -491,18 +466,21 @@ mod tests {
     }
 
     #[test]
-    fn mac_cards_cover_adobe_and_screen_recording() {
-        let cards = mac_permission_cards();
-        assert_eq!(cards.len(), 4);
-        assert_eq!(cards.iter().filter(|c| c.url == AUTOMATION_URL).count(), 3);
+    fn mac_permissions_are_two_lines_and_only_on_mac() {
+        let lines = mac_permissions_for(true);
+        let ids: Vec<&str> = lines.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![SCREEN_RECORDING, AUTOMATION]);
+        assert_eq!(lines[0].url, SCREEN_RECORDING_URL);
+        assert_eq!(lines[1].url, AUTOMATION_URL);
+        assert!(lines
+            .iter()
+            .all(|l| !l.title.is_empty() && !l.why.is_empty()));
+        assert!(mac_permissions_for(false).is_empty());
         assert_eq!(
-            cards
-                .iter()
-                .filter(|c| c.url == SCREEN_RECORDING_URL)
-                .count(),
-            1
+            mac_permissions().is_empty(),
+            !cfg!(target_os = "macos"),
+            "offered on a Mac only"
         );
-        assert!(cards.iter().all(|c| !c.picture.is_empty()));
     }
 
     #[test]
@@ -527,22 +505,17 @@ mod tests {
             open_setting_with(&FakeRunner::new(false, ""), true, "screen-recording"),
             Err(SetupError::CouldNotOpen)
         );
+        let adobe = FakeRunner::new(true, "");
+        open_setting_with(&adobe, true, AUTOMATION).unwrap();
+        assert_eq!(adobe.calls.borrow()[0].1, vec![AUTOMATION_URL.to_string()]);
+        assert!(open_setting("nope").is_err());
     }
 
     #[test]
-    fn real_env_reads_the_marker_and_runner() {
-        let dir = tempfile::tempdir().unwrap();
+    fn real_env_uses_the_runner() {
         let runner = FakeRunner::new(true, r#"{"loggedIn":true}"#);
-        let real = RealEnv {
-            runner: &runner,
-            data_dir: dir.path().to_path_buf(),
-        };
-        assert!(!real.mac_permissions_confirmed());
-        confirm_mac_permissions_in(&dir.path().join("sub")).unwrap();
-        confirm_mac_permissions_in(dir.path()).unwrap();
-        assert!(real.mac_permissions_confirmed());
+        let real = RealEnv { runner: &runner };
         assert!(real.signed_in(Path::new("claude")));
-        assert_eq!(real.is_mac(), cfg!(target_os = "macos"));
         let _ = real.claude();
     }
 
