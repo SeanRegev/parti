@@ -80,7 +80,7 @@ jobs:
             Download Parti:
             - Mac: the .dmg file. The first time, right-click Parti and choose Open (it isn't signed by Apple yet).
             - Windows: the -setup.exe file. If Windows says it protected your PC, click More info, then Run anyway.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -89,5 +89,21 @@ jobs:
         run: |
           APP=src-tauri/target/universal-apple-darwin/release/bundle/macos/Parti.app
           codesign --verify --deep --strict --verbose=2 "$APP"
+          /usr/bin/pgrep -q oahd || softwareupdate --install-rosetta --agree-to-license
           python3 scripts/smoke_keeper.py "$APP/Contents/Resources/python/mac-arm64/bin/python3"
           python3 scripts/smoke_keeper.py --arch x86_64 "$APP/Contents/Resources/python/mac-x64/bin/python3"
+
+  # The release stays a draft until both builds and the Mac checks pass; only then does it go public.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION=$(gh api "repos/$REPO/contents/src-tauri/tauri.conf.json?ref=$GITHUB_SHA" -q .content | base64 -d | jq -r .version)
+          gh release edit "v$VERSION" --repo "$REPO" --draft=false
