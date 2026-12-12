@@ -1,6 +1,7 @@
 //! Projects: one chat per project folder. Saved as JSON in the app's data folder, written
 //! atomically (temp file, then rename). Removing a project never touches the folder itself.
 
+use crate::claude::events::ChatEvent;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,11 +25,19 @@ pub fn projects_file() -> PathBuf {
 }
 
 /// Reads the list. A missing or unreadable file is an empty list.
+/// A file that cannot be read as a list is moved aside to `projects.json.bad`, so the next
+/// write never overwrites it.
 pub fn list_projects_in(file: &Path) -> Vec<Project> {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    match serde_json::from_str(&text) {
+        Ok(projects) => projects,
+        Err(_) => {
+            let _ = std::fs::rename(file, file.with_extension("json.bad"));
+            Vec::new()
+        }
+    }
 }
 
 fn save(file: &Path, projects: &[Project]) -> io::Result<()> {
@@ -45,10 +54,7 @@ fn save(file: &Path, projects: &[Project]) -> io::Result<()> {
 /// The folder must exist.
 pub fn add_project_in(file: &Path, folder: &Path) -> io::Result<Project> {
     if !folder.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "התיקייה לא נמצאה",
-        ));
+        return Err(io::Error::new(io::ErrorKind::NotFound, "התיקייה לא נמצאה"));
     }
     let mut projects = list_projects_in(file);
     if let Some(found) = projects.iter().find(|p| p.folder == folder) {
@@ -79,6 +85,36 @@ pub fn mark_started_in(file: &Path, session_id: Uuid) -> io::Result<()> {
     Ok(())
 }
 
+/// The chat has said its session exists (the first `Init` event): only now is it remembered as
+/// started. Any other event changes nothing.
+pub fn confirm_started_in(file: &Path, session_id: Uuid, event: &ChatEvent) -> io::Result<bool> {
+    if !matches!(event, ChatEvent::Init { .. }) {
+        return Ok(false);
+    }
+    mark_started_in(file, session_id)?;
+    Ok(true)
+}
+
+/// A resumed chat whose process ended without ever confirming its session means the session is
+/// gone (or never began).
+pub fn resume_failed(resumed: bool, confirmed: bool) -> bool {
+    resumed && !confirmed
+}
+
+/// Gives the project a new session id and marks it not started; the folder stays. Returns the
+/// updated project.
+pub fn restart_fresh_in(file: &Path, session_id: Uuid) -> io::Result<Option<Project>> {
+    let mut projects = list_projects_in(file);
+    let Some(p) = projects.iter_mut().find(|p| p.session_id == session_id) else {
+        return Ok(None);
+    };
+    p.session_id = Uuid::new_v4();
+    p.started = false;
+    let updated = p.clone();
+    save(file, &projects)?;
+    Ok(Some(updated))
+}
+
 /// Takes a project off the list. The folder and its files stay where they are.
 pub fn remove_project_in(file: &Path, session_id: Uuid) -> io::Result<()> {
     let mut projects = list_projects_in(file);
@@ -98,8 +134,12 @@ pub fn remove_project(session_id: Uuid) -> io::Result<()> {
     remove_project_in(&projects_file(), session_id)
 }
 
-pub fn mark_started(session_id: Uuid) -> io::Result<()> {
-    mark_started_in(&projects_file(), session_id)
+pub fn confirm_started(session_id: Uuid, event: &ChatEvent) -> io::Result<bool> {
+    confirm_started_in(&projects_file(), session_id, event)
+}
+
+pub fn restart_fresh(session_id: Uuid) -> io::Result<Option<Project>> {
+    restart_fresh_in(&projects_file(), session_id)
 }
 
 #[cfg(test)]
@@ -118,7 +158,9 @@ mod tests {
         assert_eq!(listed, vec![added]);
         assert_eq!(listed[0].folder, folder);
         // Saved as readable Hebrew, and no temp file is left behind.
-        assert!(std::fs::read_to_string(&file).unwrap().contains("בית משפחת כהן"));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("בית משפחת כהן"));
         assert!(!file.with_extension("json.tmp").exists());
     }
 
@@ -165,6 +207,64 @@ mod tests {
         std::fs::write(&file, "not json").unwrap();
         assert!(list_projects_in(&file).is_empty());
         assert!(list_projects_in(&dir.path().join("none.json")).is_empty());
+    }
+
+    #[test]
+    fn corrupt_projects_file_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("projects.json");
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(list_projects_in(&file).is_empty());
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        add_project_in(&file, &folder).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file.with_extension("json.bad")).unwrap(),
+            "{broken"
+        );
+        assert_eq!(list_projects_in(&file).len(), 1);
+    }
+
+    fn init(id: &str) -> ChatEvent {
+        ChatEvent::Init {
+            session_id: id.to_string(),
+            tools: vec![],
+        }
+    }
+
+    #[test]
+    fn started_only_after_session_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        let file = dir.path().join("projects.json");
+        let project = add_project_in(&file, &folder).unwrap();
+        // Starting a chat, or any event other than the first Init, does not mark it.
+        assert!(!confirm_started_in(&file, project.session_id, &ChatEvent::Other).unwrap());
+        assert!(!list_projects_in(&file)[0].started);
+        assert!(confirm_started_in(&file, project.session_id, &init("x")).unwrap());
+        assert!(list_projects_in(&file)[0].started);
+    }
+
+    #[test]
+    fn resume_of_missing_session_starts_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        let file = dir.path().join("projects.json");
+        let project = add_project_in(&file, &folder).unwrap();
+        mark_started_in(&file, project.session_id).unwrap();
+        assert!(resume_failed(true, false));
+        assert!(!resume_failed(true, true));
+        assert!(!resume_failed(false, false));
+        let fresh = restart_fresh_in(&file, project.session_id)
+            .unwrap()
+            .unwrap();
+        assert_ne!(fresh.session_id, project.session_id);
+        assert!(!fresh.started);
+        assert_eq!(fresh.folder, folder);
+        assert_eq!(list_projects_in(&file), vec![fresh]);
+        assert!(restart_fresh_in(&file, Uuid::new_v4()).unwrap().is_none());
     }
 
     #[test]

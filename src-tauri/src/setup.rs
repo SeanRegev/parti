@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Where the first-run setup stands. The screen shows the card for this step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -39,7 +40,7 @@ impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             SetupError::InstallFailed => "ההתקנה לא הצליחה. בדקו את החיבור לאינטרנט ונסו שוב.",
-            SetupError::SignInFailed => "ההתחברות לא הושלמה. נסו שוב.",
+            SetupError::SignInFailed => "ההתחברות לא הושלמה. אפשר לנסות שוב.",
             SetupError::NotOnMac => "ההגדרה הזאת נדרשת רק במחשב Mac.",
             SetupError::UnknownPermission => "ההרשאה הזאת לא מוכרת.",
             SetupError::CouldNotOpen => "לא הצלחנו לפתוח את ההגדרות. פתחו אותן ידנית.",
@@ -59,13 +60,20 @@ pub struct RunResult {
 /// Runs one outside program with no visible window. `None` means it could not start.
 pub trait Runner {
     fn run(&self, program: &str, args: &[&str]) -> Option<RunResult>;
+    /// Like `run`, but gives up (and ends the program) after `limit`. Tests' runners answer at once.
+    fn run_for(&self, program: &str, args: &[&str], _limit: Duration) -> Option<RunResult> {
+        self.run(program, args)
+    }
 }
+
+/// How long the sign-in may wait for the person in the browser.
+pub const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The real runner: hidden window, no API key in the environment, nothing on stdin.
 pub struct SystemRunner;
 
-impl Runner for SystemRunner {
-    fn run(&self, program: &str, args: &[&str]) -> Option<RunResult> {
+impl SystemRunner {
+    fn command(program: &str, args: &[&str]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -79,11 +87,39 @@ impl Runner for SystemRunner {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let output = command.output().ok()?;
+        command
+    }
+}
+
+impl Runner for SystemRunner {
+    fn run(&self, program: &str, args: &[&str]) -> Option<RunResult> {
+        let output = Self::command(program, args).output().ok()?;
         Some(RunResult {
             success: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
+    }
+
+    fn run_for(&self, program: &str, args: &[&str], limit: Duration) -> Option<RunResult> {
+        let mut child = Self::command(program, args)
+            .stdout(Stdio::null())
+            .spawn()
+            .ok()?;
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().ok()? {
+                return Some(RunResult {
+                    success: status.success(),
+                    stdout: String::new(),
+                });
+            }
+            if started.elapsed() >= limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -182,7 +218,10 @@ pub fn install_claude_with(
             ],
         )
     } else {
-        runner.run("bash", &["-c", "curl -fsSL https://claude.ai/install.sh | bash"])
+        runner.run(
+            "bash",
+            &["-c", "curl -fsSL https://claude.ai/install.sh | bash"],
+        )
     };
     match result {
         Some(r) if r.success && found_after() => Ok(()),
@@ -198,7 +237,7 @@ pub fn install_claude() -> Result<(), SetupError> {
 /// Starts the sign-in: only the browser shows. Returns when the person has finished.
 pub fn sign_in_with(runner: &dyn Runner, claude: &Path) -> Result<(), SetupError> {
     let program = claude.display().to_string();
-    match runner.run(&program, &["auth", "login"]) {
+    match runner.run_for(&program, &["auth", "login"], SIGN_IN_LIMIT) {
         Some(r) if r.success => Ok(()),
         _ => Err(SetupError::SignInFailed),
     }
@@ -360,10 +399,7 @@ mod tests {
 
     #[test]
     fn setup_reports_signed_out() {
-        assert_eq!(
-            setup_step(&env(true, false, true, true)),
-            SetupStep::SignIn
-        );
+        assert_eq!(setup_step(&env(true, false, true, true)), SetupStep::SignIn);
     }
 
     #[test]
@@ -380,7 +416,10 @@ mod tests {
         );
         assert_eq!(setup_step(&env(true, true, false, false)), SetupStep::Ready);
         // The Mac screen is not asked of someone who is not signed in yet.
-        assert_eq!(setup_step(&env(true, false, true, false)), SetupStep::SignIn);
+        assert_eq!(
+            setup_step(&env(true, false, true, false)),
+            SetupStep::SignIn
+        );
     }
 
     #[test]
@@ -409,7 +448,10 @@ mod tests {
         install_claude_with(&win, true, &|| true).unwrap();
         let calls = win.calls.borrow();
         assert_eq!(calls[0].0, "powershell");
-        assert!(calls[0].1.iter().any(|a| a.contains("claude.ai/install.ps1")));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|a| a.contains("claude.ai/install.ps1")));
         let unix = FakeRunner::new(true, "");
         install_claude_with(&unix, false, &|| true).unwrap();
         assert!(unix.calls.borrow()[0].1[1].contains("claude.ai/install.sh"));
@@ -418,10 +460,19 @@ mod tests {
     #[test]
     fn signed_in_reads_the_status_json_then_the_exit_code() {
         let claude = Path::new("claude");
-        assert!(signed_in_with(&FakeRunner::new(true, r#"{"loggedIn":true}"#), claude));
-        assert!(!signed_in_with(&FakeRunner::new(true, r#"{"loggedIn":false}"#), claude));
+        assert!(signed_in_with(
+            &FakeRunner::new(true, r#"{"loggedIn":true}"#),
+            claude
+        ));
+        assert!(!signed_in_with(
+            &FakeRunner::new(true, r#"{"loggedIn":false}"#),
+            claude
+        ));
         assert!(signed_in_with(&FakeRunner::new(true, "Logged in"), claude));
-        assert!(!signed_in_with(&FakeRunner::new(false, "Not logged in"), claude));
+        assert!(!signed_in_with(
+            &FakeRunner::new(false, "Not logged in"),
+            claude
+        ));
         assert!(signed_in_with(&FakeRunner::new(true, "{}"), claude));
         assert!(!signed_in_with(&FakeRunner::cannot_start(), claude));
         let runner = FakeRunner::new(true, "{}");
@@ -445,7 +496,10 @@ mod tests {
         assert_eq!(cards.len(), 4);
         assert_eq!(cards.iter().filter(|c| c.url == AUTOMATION_URL).count(), 3);
         assert_eq!(
-            cards.iter().filter(|c| c.url == SCREEN_RECORDING_URL).count(),
+            cards
+                .iter()
+                .filter(|c| c.url == SCREEN_RECORDING_URL)
+                .count(),
             1
         );
         assert!(cards.iter().all(|c| !c.picture.is_empty()));
@@ -490,6 +544,30 @@ mod tests {
         assert!(real.signed_in(Path::new("claude")));
         assert_eq!(real.is_mac(), cfg!(target_os = "macos"));
         let _ = real.claude();
+    }
+
+    #[test]
+    fn sign_in_gives_up_after_the_limit() {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sh", &["-c", "sleep 30"])
+        };
+        let began = Instant::now();
+        let result = SystemRunner.run_for(program, args, Duration::from_millis(200));
+        assert!(result.is_none());
+        assert!(began.elapsed() < Duration::from_secs(10));
+        // A program that finishes in time answers normally.
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/C", "exit 0"])
+        } else {
+            ("sh", &["-c", "exit 0"])
+        };
+        let done = SystemRunner.run_for(program, args, Duration::from_secs(20));
+        assert!(done.is_some_and(|r| r.success));
+        assert!(SystemRunner
+            .run_for("archapp-no-such-program", &[], Duration::from_secs(1))
+            .is_none());
     }
 
     #[test]

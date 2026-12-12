@@ -83,9 +83,9 @@ mod chat {
     use parti_lib::hooks::{
         set_read_only_tools, status_of, AskRequest, Board, Decision, HookServer, Status,
     };
+    use parti_lib::keeper::{AppState, DoneTracker, Keeper};
     use parti_lib::projects::{self, Project};
     use parti_lib::setup;
-    use parti_lib::keeper::{AppState, DoneTracker, Keeper};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -170,12 +170,12 @@ mod chat {
                 session_id: chat.session_id,
                 resume: chat.started,
             };
-            chat.started = true;
-            let _ = parti_lib::projects::mark_started(chat.session_id);
+            // `started` is set only when Claude confirms the session (see `forward`).
+            let resumed = chat.started;
             let mut session = Session::start(options, &chat.hooks);
             let events = session.events();
             let board = chat.hooks.board();
-            std::thread::spawn(move || forward(&app, &events, &board, &id));
+            std::thread::spawn(move || forward(&app, &events, &board, &id, resumed));
             chat.session = Some(session);
         }
         if let Some(session) = chat.session.as_mut() {
@@ -326,12 +326,31 @@ mod chat {
 
     /// Sends the chat's events to the screen, and the status whenever it changes, until the
     /// session's event stream closes.
-    fn forward(app: &AppHandle, events: &Receiver<ChatEvent>, board: &Board, session: &str) {
+    fn forward(
+        app: &AppHandle,
+        events: &Receiver<ChatEvent>,
+        board: &Board,
+        session: &str,
+        resumed: bool,
+    ) {
         let mut shown: Option<Status> = None;
+        let mut confirmed = false;
+        let uuid = Uuid::parse_str(session).ok();
         let mut tracker = DoneTracker::default();
         loop {
             let closed = match events.recv_timeout(Duration::from_millis(200)) {
                 Ok(event) => {
+                    if let (Some(id), false) = (uuid, confirmed) {
+                        if matches!(event, ChatEvent::Init { .. }) {
+                            confirmed = true;
+                            let _ = projects::confirm_started(id, &event);
+                            if let Ok(mut chat) = app.state::<ChatState>().lock() {
+                                if chat.session_id == id {
+                                    chat.started = true;
+                                }
+                            }
+                        }
+                    }
                     let _ = app.emit("chat:event", event);
                     false
                 }
@@ -350,6 +369,18 @@ mod chat {
                 }
             }
             if closed {
+                // A resume that never got going: the session is gone. Start the project afresh
+                // (new session id, same folder) so it does not fail on every launch.
+                if let (Some(id), true) = (uuid, projects::resume_failed(resumed, confirmed)) {
+                    if let Ok(Some(fresh)) = projects::restart_fresh(id) {
+                        if let Ok(mut chat) = app.state::<ChatState>().lock() {
+                            if chat.session_id == id {
+                                chat.session_id = fresh.session_id;
+                                chat.started = false;
+                            }
+                        }
+                    }
+                }
                 break;
             }
         }
