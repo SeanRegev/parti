@@ -16,10 +16,28 @@ path = "src/main.rs"
 [[bin]]
 name = "fake_claude"
 path = "src/bin/fake_claude.rs"
+required-features = ["fakes"]
 
 [[bin]]
 name = "fake_keeper"
 path = "src/bin/fake_keeper.rs"
+required-features = ["fakes"]
+
+# Stand-in programs for tests only; never part of the app. Tests: cargo test --features fakes
+[features]
+fakes = []
+
+[[test]]
+name = "chat_session"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_claude"
+required-features = ["fakes"]
+
+[[test]]
+name = "keeper"
+required-features = ["fakes"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

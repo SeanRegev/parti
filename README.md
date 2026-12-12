@@ -15,10 +15,10 @@ the `arch-apps` connection.
 
 ```
 cd src-tauri
-cargo test
+cargo test --features fakes
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo llvm-cov --all-targets --ignore-filename-regex "main\.rs" --fail-under-lines 90
+cargo llvm-cov --all-targets --features fakes --ignore-filename-regex "main\.rs" --fail-under-lines 90
 ```
 
 Test stand-in for Claude: `src-tauri/src/bin/fake_claude.rs` (set `ARCHAPP_CLAUDE` to its

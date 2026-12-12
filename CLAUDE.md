@@ -13,7 +13,7 @@ the `arch-apps` MCP server. Rust core in `src-tauri/`, plain HTML/JS screens in 
   automatic runs), so local Windows tests are the gate. When it runs it covers macOS and Windows
   and fails below 90% line coverage of the Rust core
   (`src-tauri/src/main.rs` glue is excluded). New code comes with tests. Run locally from
-  `src-tauri/`: `cargo test`, `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`.
+  `src-tauri/`: `cargo test --features fakes`, `cargo fmt --all --check`, `cargo clippy --all-targets --features fakes -- -D warnings`.
 - **Users never see programmer words.** No terminal, port, JSON, Python or path the user must
   type. Say version, option, approval, put aside, go back, undo. Errors are short and plain.
 - **Hebrew works everywhere:** chat messages and labels use `dir="auto"`; Hebrew file names work.
