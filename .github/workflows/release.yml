@@ -36,14 +36,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Get the bridges (the Python side; private repo for now)
+      - name: Get the bridges (the Python side)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           repository: SeanRegev/architecture-apps-mcp
-          ref: 3c9d685
+          ref: 3c9d685dd34d37c0907a5da17d2be75b205d1bb8
           path: bridges
-          token: ${{ secrets.BRIDGES_TOKEN }}
 
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
