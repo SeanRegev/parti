@@ -11,6 +11,7 @@ const STUB = () => {
       invoke: (command, args) => {
         window.__calls.push({ command, args });
         if (command === "apps_status") return Promise.resolve(window.__script.status);
+        if (command === "mac_permissions") return Promise.resolve(window.__script.permissions || []);
         if (command === "connect_app") {
           return new Promise((resolve) => {
             window.__finishConnect = () => resolve(window.__script.connect);
@@ -163,4 +164,63 @@ test("refreshes_every_five_seconds_only_while_visible", async ({ page }) => {
   const hidden = await count();
   await page.clock.runFor(16000);
   expect(await count()).toBe(hidden);
+});
+
+const MAC_PERMISSIONS = [
+  { id: "screen-recording", title: "צילום מסך", why: "לתמונות מ-AutoCAD", url: "x" },
+  { id: "automation", title: "שליטה בתוכנות", why: "לעבודה ב-Illustrator, InDesign ו-Photoshop", url: "y" },
+];
+
+async function openMac(page, status, permissions) {
+  await page.addInitScript(STUB);
+  await page.addInitScript(
+    ([s, p]) => {
+      window.__script.status = s;
+      window.__script.permissions = p;
+    },
+    [status, permissions]
+  );
+  await page.goto("/");
+}
+
+test("mac_permissions_are_a_small_section_that_opens_the_setting", async ({ page }) => {
+  await openMac(page, ALL_CLOSED, MAC_PERMISSIONS);
+  const section = page.locator("#mac-perms");
+  await expect(section).toBeVisible();
+  await expect(section).toContainText("הרשאות במחשב");
+  await expect(section.locator(".perm-line")).toHaveCount(2);
+  await expect(section.locator("img, .perm-picture")).toHaveCount(0);
+  await section.locator('[data-permission="screen-recording"]').getByRole("button", { name: "פתיחת ההגדרה" }).click();
+  const calls = await page.evaluate(() => window.__calls.filter((c) => c.command === "open_setting"));
+  expect(calls[0].args).toEqual({ id: "screen-recording" });
+});
+
+test("no_permissions_section_off_the_mac", async ({ page }) => {
+  await openMac(page, ALL_CLOSED, []);
+  await expect(page.locator(".app-row")).toHaveCount(2);
+  await expect(page.locator("#mac-perms")).toBeHidden();
+});
+
+test("adobe_app_that_needs_you_offers_the_automation_setting_on_mac", async ({ page }) => {
+  const status = {
+    ...ALL_CLOSED,
+    photoshop: { state: "needs_you", step: "אשרו ל-Parti לשלוט ב-Photoshop", document: "" },
+    illustrator: { state: "not_installed", step: "", document: "" },
+  };
+  await openMac(page, status, MAC_PERMISSIONS);
+  const row = page.locator('.app-row[data-app="photoshop"]');
+  await expect(row).toBeVisible();
+  await expect(page.locator('.app-row[data-app="illustrator"]')).toHaveCount(0);
+  await row.getByRole("button", { name: "פתיחת ההגדרה" }).click();
+  const calls = await page.evaluate(() => window.__calls.filter((c) => c.command === "open_setting"));
+  expect(calls[0].args).toEqual({ id: "automation" });
+  // AutoCAD and Rhino have no such button.
+  await expect(page.locator('.app-row[data-app="autocad"] .app-setting')).toHaveCount(0);
+});
+
+test("adobe_app_off_the_mac_has_no_setting_button", async ({ page }) => {
+  const status = { ...ALL_CLOSED, photoshop: { state: "needs_you", step: "x", document: "" } };
+  await openMac(page, status, []);
+  await expect(page.locator('.app-row[data-app="photoshop"]')).toBeVisible();
+  await expect(page.locator(".app-setting")).toHaveCount(0);
 });

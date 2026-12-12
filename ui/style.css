@@ -300,6 +300,9 @@ ul {
 
 /* ---------- Approval card ---------- */
 .ask {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   align-self: stretch;
   margin: 0 40px var(--p-space-3);
   max-width: var(--p-chat-max);
@@ -554,8 +557,13 @@ ul {
   color: var(--p-ink-3);
 }
 
-/* ---------- First-run setup: one card, plain words ---------- */
+/* ---------- First-run setup: one card, plain words. It scrolls inside the chat column, so its
+   button can always be reached, down to the 960x560 smallest window. ---------- */
 .setup {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
   margin: var(--p-space-6) 40px 0;
   max-width: var(--p-chat-max);
   padding: var(--p-space-5);
@@ -573,19 +581,42 @@ ul {
 .setup p {
   font-size: var(--p-text-base);
 }
-.setup .perm-card {
-  width: 100%;
-  box-sizing: border-box;
-  padding: var(--p-space-4);
-  display: grid;
+
+/* ---------- Mac permissions (end side): offered, never required ---------- */
+.mac-perms {
+  display: flex;
+  flex-direction: column;
   gap: var(--p-space-2);
-  justify-items: start;
+  border-block-start: var(--p-hair) solid var(--p-line);
+  padding-block-start: var(--p-space-3);
 }
-.setup .perm-picture {
-  align-self: stretch;
-  border: 1px dashed var(--p-line-strong);
-  padding: var(--p-space-4);
+.mac-perms-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--p-space-2);
+}
+.perm-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--p-space-2);
   font-size: var(--p-text-sm);
-  color: var(--p-ink-3);
-  text-align: center;
+}
+.perm-words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.perm-title {
+  font-weight: var(--p-weight-bold);
+}
+.perm-why {
+  color: var(--p-ink-2);
+}
+.perm-line .p-btn,
+.app-setting {
+  min-height: var(--p-target);
+  padding-inline: var(--p-space-3);
+  font-size: var(--p-text-sm);
 }
