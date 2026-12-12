@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "Parti",
-        "width": 1100,
-        "height": 760,
-        "minWidth": 720,
-        "minHeight": 480
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 560
       }
     ],
     "security": {

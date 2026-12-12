@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The line shown when the keeper could not be reached.
-pub const FAILURE_STEP: &str = "Something went wrong connecting. Click Connect to try again.";
+/// The line shown when the keeper could not be reached (Hebrew first, like every line on the screen).
+pub const FAILURE_STEP: &str = "משהו השתבש בחיבור. לחצו על חיבור כדי לנסות שוב.";
 /// Every app the keeper knows; the panel of this version shows only the first two.
 pub const APPS: [&str; 6] = [
     "autocad",

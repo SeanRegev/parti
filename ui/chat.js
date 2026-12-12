@@ -34,12 +34,16 @@ const TOOL_LABELS = {
 const FALLBACK_TOOL_LABEL = "לעבוד על הפרויקט";
 const ARCH_APPS_PREFIX = "mcp__arch-apps__";
 
+// The status line says one thing at a time (a shape and a word, never colour alone).
 const STATUS_TEXT = {
-  working: "עובד על זה",
+  working: "Claude עובד",
   needs_you: "מחכה לאישור שלך",
   idle: "מוכן",
-  exited: "הסתיים. אפשר לשלוח הודעה כדי להמשיך",
+  done: "סיים",
+  exited: "נעצר. אפשר לשלוח הודעה כדי להמשיך",
 };
+// The apps Claude can work in, as the status line names them.
+const APP_NAMES = { autocad: "AutoCAD", rhino: "Rhino" };
 
 /** The plain label for a tool name as Claude reports it. */
 function labelFor(tool) {
@@ -74,12 +78,14 @@ function listen(name, handler) {
 }
 
 const elements = {
+  statusline: document.querySelector(".statusline"),
   light: document.getElementById("light"),
   lightText: document.getElementById("light-text"),
   stop: document.getElementById("stop"),
   log: document.getElementById("log"),
   ask: document.getElementById("ask"),
-  askText: document.getElementById("ask-text"),
+  askTitle: document.getElementById("ask-title"),
+  askSummary: document.getElementById("ask-summary"),
   approve: document.getElementById("approve"),
   deny: document.getElementById("deny"),
   notice: document.getElementById("notice"),
@@ -91,12 +97,19 @@ const elements = {
 const asks = [];
 /** Steps by tool-use id, so a result finds its step. */
 const steps = new Map();
+/** Who spoke last in the log: Claude's name is shown once per run of its messages. */
+let lastSpeaker = "";
+/** The app Claude is working in now, and whether a turn has run (so "idle" reads as done). */
+let workingApp = "";
+let turnRan = false;
 
 function scrollToEnd() {
   elements.log.scrollTop = elements.log.scrollHeight;
 }
 
 function addMessage(kind, text) {
+  if (kind === "claude" && lastSpeaker !== "claude") elements.log.append(make("span", "speaker", "Claude"));
+  lastSpeaker = kind;
   const bubble = make("div", `msg ${kind}`);
   bubble.append(make("p", null, text));
   // dir="auto": a Hebrew message reads right to left, an English one left to right.
@@ -106,6 +119,9 @@ function addMessage(kind, text) {
 }
 
 function addStep(id, tool) {
+  lastSpeaker = "step";
+  const app = Object.keys(APP_NAMES).find((name) => tool.toLowerCase().includes(name));
+  if (app) workingApp = APP_NAMES[app];
   const step = make("div", "step pending");
   step.append(make("span", "step-label", labelFor(tool)));
   step.querySelector(".step-label").setAttribute("dir", "auto");
@@ -126,10 +142,12 @@ function finishStep(id, isError) {
 function addPictures(images) {
   for (const base64 of images) {
     const figure = make("figure", "picture");
+    const paper = make("div", "picture-paper");
     const image = make("img");
     image.src = pictureSource(base64);
     image.alt = "תמונה של השרטוט";
-    figure.append(image);
+    paper.append(image);
+    figure.append(paper);
     elements.log.append(figure);
   }
   scrollToEnd();
@@ -144,7 +162,8 @@ function showNextAsk() {
   const next = asks[0];
   elements.ask.hidden = !next;
   if (!next) return;
-  elements.askText.textContent = `${labelFor(next.tool)}. ${next.summary}`;
+  elements.askTitle.textContent = `Claude רוצה ${labelFor(next.tool)}`;
+  elements.askSummary.textContent = next.summary || "";
 }
 
 function answer(allow) {
@@ -154,8 +173,19 @@ function answer(allow) {
 }
 
 function showStatus(status) {
-  elements.light.dataset.status = status;
-  elements.lightText.textContent = STATUS_TEXT[status] || "";
+  if (status === "working") turnRan = true;
+  // After a turn, "idle" means Claude is done; before the first one it means ready.
+  const shown = status === "idle" && turnRan ? "done" : status;
+  elements.light.dataset.status = shown;
+  elements.statusline.dataset.status = shown;
+  const word = STATUS_TEXT[shown] || "";
+  if (shown === "working" && workingApp) {
+    const app = make("bdi", null, workingApp);
+    elements.lightText.replaceChildren(`${word} ב-`, app);
+  } else {
+    elements.lightText.textContent = word;
+  }
+  if (shown !== "working") workingApp = "";
   // Stop is offered only while Claude is busy or waiting for the person.
   elements.stop.hidden = !(status === "working" || status === "needs_you");
 }
@@ -172,8 +202,46 @@ function handleEvent(event) {
       finishStep(event.id, event.is_error);
       if (event.images && event.images.length) addPictures(event.images);
       break;
+    case "limits":
+      showLimits(event);
+      break;
     default:
       break;
+  }
+}
+
+/** Fills one usage row: the words and the meter. `left` is a whole percent. */
+function fillMeter(row, words, left) {
+  row.hidden = false;
+  row.querySelector(".usage-words").textContent = words;
+  const meter = row.querySelector(".meter");
+  meter.setAttribute("aria-valuenow", String(left));
+  meter.setAttribute("aria-label", words);
+  meter.toggleAttribute("data-low", left < 15);
+  meter.querySelector(".meter-fill").style.setProperty("--left", `${left}%`);
+}
+
+/** The percent left of a window, from its used share (0 to 1, or already a percent). */
+function percentLeft(used) {
+  const share = used > 1 ? used / 100 : used;
+  return Math.max(0, Math.min(100, Math.round((1 - share) * 100)));
+}
+
+function showLimits(event) {
+  const five = document.getElementById("usage-five");
+  const week = document.getElementById("usage-week");
+  if (!five || !week) return;
+  document.getElementById("usage-empty").hidden = true;
+  fillMeter(five, `נשארו ${percentLeft(event.five_hour)}% מהמכסה ל-5 שעות`, percentLeft(event.five_hour));
+  fillMeter(week, `נשארו ${percentLeft(event.seven_day)}% מהמכסה לשבוע`, percentLeft(event.seven_day));
+  const reset = five.querySelector(".usage-reset");
+  reset.hidden = !event.resets_at;
+  if (event.resets_at) {
+    const when = new Date(event.resets_at * 1000);
+    const time = when.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+    const today = when.toDateString() === new Date().toDateString();
+    const day = today ? "היום" : when.toLocaleDateString("he-IL", { weekday: "long" });
+    reset.textContent = `מתחדשת ${day} ב-${time}`;
   }
 }
 

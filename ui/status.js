@@ -38,6 +38,9 @@
     return node;
   }
 
+  // An older keeper may still send its English failure line: show the Hebrew one.
+  const ENGLISH_FAILURE = /^Something went wrong connecting/;
+
   function failed() {
     return { state: "needs_you", step: FAILURE_LINE, document: "" };
   }
@@ -47,21 +50,24 @@
     for (const app of SHOWN_APPS) {
       const info = shown[app.id] || { state: "closed", step: "", document: "" };
       const state = WORDS[info.state] ? info.state : "closed";
-      const row = make("div", "app-row");
+      const row = make("div", "app-row p-card");
       row.dataset.app = app.id;
       row.dataset.state = WORDS[state].light;
       const light = make("span", "p-light");
       light.dataset.state = WORDS[state].light;
       if (state === "connected" && working.has(app.id)) light.dataset.working = "";
       light.setAttribute("aria-hidden", "true");
-      const name = make("span", "app-name", app.name);
+      const name = make("bdi", "app-name", app.name);
       name.setAttribute("dir", "ltr");
       const word = make("span", "app-word", WORDS[state].word);
-      row.append(light, name, word);
+      const text = make("span", "app-text");
+      text.append(name, word);
+      row.append(light, text);
 
       let detail = "";
       if (state === "connected") detail = info.document;
       else if (state === "needs_you" || state === "not_installed") detail = info.step;
+      if (ENGLISH_FAILURE.test(detail)) detail = FAILURE_LINE;
       if (detail) {
         const line = make("span", "app-detail", detail);
         line.setAttribute("dir", "auto");

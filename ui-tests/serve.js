@@ -4,7 +4,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..", "ui");
-const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const types = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain",
+};
 
 function serve(port) {
   return http.createServer((request, response) => {
@@ -14,7 +20,7 @@ function serve(port) {
       response.writeHead(404);
       return response.end();
     }
-    response.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" });
+    response.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream", Connection: "close" });
     fs.createReadStream(file).pipe(response);
   }).listen(port);
 }

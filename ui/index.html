@@ -1,50 +1,117 @@
 <!DOCTYPE html>
-<html lang="he">
+<html lang="he" dir="rtl">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Parti</title>
+    <link rel="stylesheet" href="fonts.css" />
     <link rel="stylesheet" href="parti-tokens.css" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main id="app" dir="auto">
-      <header class="top">
-        <span id="light" class="light" data-status="unknown" aria-hidden="true"></span>
-        <span id="light-text" class="light-text" role="status" aria-live="polite"></span>
-        <button id="stop" type="button" class="stop" hidden>עצור</button>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="mark" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="18" height="18" /><path d="M2 13h11V2" /></svg>
+          <span class="wordmark" dir="ltr">Parti</span>
+        </div>
+        <span class="topbar-rule" aria-hidden="true"></span>
+        <nav class="crumbs" aria-label="מיקום">
+          <span>פרויקטים</span>
+          <svg class="crumb-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2 4 6l4 4" /></svg>
+          <span id="crumb-project" class="crumb-current">עוד לא נבחר פרויקט</span>
+        </nav>
       </header>
 
-      <section id="setup" class="p-card setup" hidden aria-live="polite"></section>
+      <div class="shell">
+        <aside class="panel panel-start" aria-label="הפרויקט">
+          <section class="project">
+            <span class="label">הפרויקט</span>
+            <h1 id="project-title" class="project-title" dir="auto">עוד לא נבחר פרויקט</h1>
+          </section>
 
-      <section id="projects" class="projects" aria-label="פרויקטים">
-        <ul id="project-list" class="project-list"></ul>
-        <form id="project-add" class="project-add">
-          <input id="project-folder" dir="auto" aria-label="תיקיית הפרויקט" placeholder="נתיב לתיקיית הפרויקט" />
-          <button type="submit" class="p-btn">הוספת פרויקט</button>
-        </form>
-        <p id="project-notice" class="notice" role="alert" hidden></p>
-      </section>
+          <section id="projects" class="projects" aria-label="פרויקטים">
+            <h2 class="panel-title">פרויקטים</h2>
+            <ul id="project-list" class="project-list"></ul>
+            <form id="project-add" class="project-add">
+              <label for="project-folder" class="label">תיקיית הפרויקט</label>
+              <input id="project-folder" class="field" dir="auto" type="text" autocomplete="off" placeholder="נתיב לתיקיית הפרויקט" />
+              <button id="pick-folder" type="button" class="p-btn" hidden>בחירת תיקייה…</button>
+              <button type="submit" class="p-btn p-btn--primary">הוספת פרויקט</button>
+            </form>
+            <p id="project-notice" class="notice" role="alert" hidden></p>
+          </section>
 
-      <section id="apps" class="apps" aria-label="תוכנות"></section>
+          <section class="versions" aria-labelledby="versions-h">
+            <h2 id="versions-h" class="panel-title">גרסאות אחרונות</h2>
+            <p id="versions-empty" class="empty">עוד אין גרסאות. Claude שומר גרסה לפני כל שינוי, ואפשר תמיד לחזור אחורה.</p>
+            <ul id="versions" class="version-list"></ul>
+          </section>
+        </aside>
 
-      <section id="log" class="log" aria-live="polite"></section>
+        <main class="chat" aria-label="שיחה עם Claude">
+          <section id="setup" class="p-card setup" hidden aria-live="polite"></section>
 
-      <section id="ask" class="ask" hidden>
-        <p id="ask-text" class="ask-text" dir="auto"></p>
-        <div class="ask-buttons">
-          <button id="approve" type="button" class="approve">לאשר</button>
-          <button id="deny" type="button" class="deny">לא לאשר</button>
-        </div>
-      </section>
+          <section id="log" class="log" aria-live="polite"></section>
 
-      <p id="notice" class="notice" role="alert" hidden></p>
+          <section id="ask" class="ask p-card p-card--ask" aria-labelledby="ask-title" hidden>
+            <header>
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5" /><path d="M8 4.5v4.2M8 10.8v.7" /></svg>
+              צריך את האישור שלך
+            </header>
+            <div class="ask-body">
+              <div id="ask-text" class="ask-text">
+                <h2 id="ask-title" class="ask-title"></h2>
+                <p id="ask-summary" class="ask-summary" dir="auto"></p>
+              </div>
+              <p class="ask-safe">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2" width="10" height="10" /><path d="M4.5 2v3.5h5V2" /></svg>
+                נשמרת גרסה קודם, אז אפשר לחזור אחורה.
+              </p>
+              <div class="ask-buttons">
+                <button id="approve" type="button" class="p-btn p-btn--approve">לאשר</button>
+                <button id="deny" type="button" class="p-btn">לא לאשר</button>
+              </div>
+            </div>
+          </section>
 
-      <form id="compose" class="compose">
-        <textarea id="input" dir="auto" rows="2" aria-label="הודעה" placeholder="מה נעשה היום?"></textarea>
-        <button id="send" type="submit" class="send">שליחה</button>
-      </form>
-    </main>
+          <div class="chat-foot">
+            <div class="statusline" role="status" aria-live="polite">
+              <span id="light" class="light" data-status="unknown" aria-hidden="true"></span>
+              <span id="light-text" class="light-text"></span>
+              <button id="stop" type="button" class="p-btn p-btn--stop stop" hidden>
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="currentColor" /></svg>
+                עצירה
+              </button>
+            </div>
+            <p id="notice" class="notice" role="alert" hidden></p>
+            <form id="compose" class="compose">
+              <textarea id="input" dir="auto" rows="2" aria-label="הודעה" placeholder="מה נעשה היום?"></textarea>
+              <button id="send" type="submit" class="p-btn p-btn--primary send">שליחה</button>
+            </form>
+          </div>
+        </main>
+
+        <aside class="panel panel-end" aria-label="תוכנות ושימוש">
+          <h2 class="panel-title">תוכנות</h2>
+          <section id="apps" class="apps" aria-label="תוכנות"></section>
+
+          <section id="usage" class="usage" aria-labelledby="usage-h">
+            <h2 id="usage-h" class="panel-title">שימוש</h2>
+            <p id="usage-empty" class="empty">המכסה תופיע אחרי ההודעה הראשונה.</p>
+            <div id="usage-five" class="usage-row" hidden>
+              <span class="usage-words"></span>
+              <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100"><div class="meter-fill"></div></div>
+              <span class="usage-reset"></span>
+            </div>
+            <div id="usage-week" class="usage-row" hidden>
+              <span class="usage-words"></span>
+              <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100"><div class="meter-fill"></div></div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
     <script src="status.js"></script>
     <script src="setup.js"></script>
     <script src="chat.js"></script>

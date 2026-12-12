@@ -20,6 +20,9 @@
   const form = document.getElementById("project-add");
   const folder = document.getElementById("project-folder");
   const notice = document.getElementById("project-notice");
+  const pick = document.getElementById("pick-folder");
+  const title = document.getElementById("project-title");
+  const crumb = document.getElementById("crumb-project");
 
   function api() {
     return window.__TAURI__ && window.__TAURI__.core;
@@ -113,6 +116,8 @@
           .then(() => {
             list.querySelectorAll("li").forEach((li) => li.removeAttribute("aria-current"));
             row.setAttribute("aria-current", "true");
+            if (title) title.textContent = project.name;
+            if (crumb) crumb.textContent = project.name;
           })
           .catch((e) => say(notice, String(e)));
       });
@@ -131,6 +136,25 @@
 
   function loadProjects() {
     return call("list_projects").then(renderProjects);
+  }
+
+  // The system's folder picker, when there is one. Typing or pasting a path always works too.
+  function picker() {
+    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+    return dialog && dialog.open ? dialog : null;
+  }
+  if (pick && picker()) {
+    pick.hidden = false;
+    pick.addEventListener("click", () => {
+      // The picker answers with the folder, or nothing when the person cancels.
+      Promise.resolve(picker().open({ directory: true, multiple: false }))
+        .then((chosen) => {
+          if (typeof chosen !== "string" || !chosen) return;
+          folder.value = chosen;
+          form.requestSubmit();
+        })
+        .catch((e) => say(notice, String(e)));
+    });
   }
 
   if (form) {

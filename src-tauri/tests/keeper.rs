@@ -58,10 +58,11 @@ fn keeper_failure_shows_grey_with_line() {
     assert_eq!(apps.len(), APPS.len());
     for app in apps.values() {
         assert_eq!(app.state, "needs_you");
-        assert_eq!(
-            app.step,
-            "Something went wrong connecting. Click Connect to try again."
-        );
+        assert_eq!(app.step, "משהו השתבש בחיבור. לחצו על חיבור כדי לנסות שוב.");
+        assert!(app
+            .step
+            .chars()
+            .any(|c| ('\u{0590}'..='\u{05FF}').contains(&c)));
     }
     assert_eq!(rig.keeper.connect("rhino"), AppState::failed());
 }

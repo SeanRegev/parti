@@ -423,7 +423,7 @@ fn main() {
         run_hook(args.get(2).map(String::as_str).unwrap_or(""));
         return;
     }
-    chat::install(with_single_instance(Builder::default()))
+    chat::install(with_single_instance(Builder::default()).plugin(tauri_plugin_dialog::init()))
         .build(tauri::generate_context!())
         .expect("Parti failed to start")
         .run(|_app, event| {
