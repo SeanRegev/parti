@@ -36,6 +36,7 @@ enum Shown {
 #[derive(Default)]
 struct RecordingScreen {
     shown: Mutex<Vec<Shown>>,
+    setup_checks: Mutex<usize>,
 }
 
 impl Screen for RecordingScreen {
@@ -50,6 +51,9 @@ impl Screen for RecordingScreen {
             .lock()
             .unwrap()
             .push(Shown::Notice(text.to_string()));
+    }
+    fn check_setup(&self) {
+        *self.setup_checks.lock().unwrap() += 1;
     }
 }
 
@@ -299,6 +303,7 @@ fn missing_claude_says_so_plainly() {
     rig.claude = rig.dir.path().join("no-such-claude");
     let (line, screen) = notice_after_send(&rig);
     assert_eq!(line, NOT_FOUND);
+    assert!(wait_until(|| *screen.setup_checks.lock().unwrap() == 1));
     assert!(wait_until(
         || screen.statuses().last() == Some(&Status::Exited)
     ));
@@ -403,4 +408,87 @@ fn launch_for_the_app_gives_claude_a_full_path() {
     if !cfg!(windows) {
         assert!(dirs.contains(&PathBuf::from("/usr/bin")));
     }
+}
+
+#[test]
+fn first_turn_failure_in_a_new_chat_is_shown() {
+    // A new chat (not a resume) whose first turn fails before any turn completes.
+    let failed = concat!(
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0}"#,
+        "\n"
+    );
+    let (line, _) = notice_after_send(&rig(failed, &[]));
+    assert_eq!(line, chat::NO_ANSWER);
+}
+
+#[test]
+fn error_before_the_session_starts_gives_one_line() {
+    let rig = rig(
+        TURN,
+        &[(
+            "FAKE_CLAUDE_ERROR_START",
+            "Not logged in · Please run /login",
+        )],
+    );
+    let (line, screen) = notice_after_send(&rig);
+    assert_eq!(line, SIGNED_OUT);
+    assert!(wait_until(
+        || screen.statuses().last() == Some(&Status::Exited)
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(screen.notices(), vec![SIGNED_OUT.to_string()]);
+    // Signed out: the screen checks the setup again, so the sign-in card can come back.
+    assert_eq!(*screen.setup_checks.lock().unwrap(), 1);
+}
+
+#[test]
+fn free_chat_folder_is_made_at_the_first_message() {
+    let rig = rig(TURN, &[]);
+    let chat = rig.chat();
+    let folder = rig.free_chat().folder;
+    // Opening the app does not touch Documents (on a Mac that asks for permission).
+    assert!(!folder.exists());
+    let screen = Arc::new(RecordingScreen::default());
+    send(&chat, &screen, "שלום");
+    assert!(
+        wait_until(|| screen.texts().len() == 1),
+        "{:?}",
+        screen.all()
+    );
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn quiet_or_failed_lines_do_not_check_the_setup() {
+    let (line, screen) = notice_after_send(&rig(TURN, &[("FAKE_CLAUDE_CRASH", "1")]));
+    assert_eq!(line, STOPPED_MIDWAY);
+    assert_eq!(*screen.setup_checks.lock().unwrap(), 0);
+}
+
+#[test]
+fn refused_documents_folder_works_elsewhere_and_is_not_saved() {
+    let rig = rig(TURN, &[]);
+    // A file stands where Documents should be: the folder cannot be made (as when the person
+    // says no to Documents on a Mac).
+    let documents = rig.dir.path().join("Documents");
+    std::fs::write(&documents, b"not a folder").unwrap();
+    let free = rig.free_chat();
+    let fallback = rig.dir.path().join("app-chat");
+    let chat = Chat::new(HookServer::start(), &free, rig.file.clone(), rig.launch())
+        .with_fallback_folder(fallback.clone())
+        .shared();
+    let screen = Arc::new(RecordingScreen::default());
+    send(&chat, &screen, "שלום");
+    assert!(
+        wait_until(|| screen.texts().len() == 1),
+        "{:?}",
+        screen.all()
+    );
+    assert!(same_folder(
+        rig.recorded()["cwd"].as_str().unwrap(),
+        &fallback
+    ));
+    // The saved free chat still names Documents/Parti, so the next start looks there again.
+    assert_eq!(rig.free_chat().folder, documents.join("Parti"));
+    assert_eq!(chat.lock().unwrap().folder(), documents.join("Parti"));
 }

@@ -107,6 +107,9 @@ mod chat {
         fn notice(&self, text: &str) {
             let _ = self.0.emit("chat:notice", text);
         }
+        fn check_setup(&self) {
+            let _ = self.0.emit("setup:check", ());
+        }
         fn claude_done(&self) {
             // Claude is done (or gone): end live mode so the blue frame goes away.
             std::thread::spawn(|| {
@@ -157,21 +160,35 @@ mod chat {
                     let _ = handle.emit("chat:ask", request);
                 });
                 let free = free_chat(app.handle());
+                // Nothing is made in Documents here: the free chat's folder is made at its first
+                // message, so a Mac asks about Documents only when the person starts chatting.
                 let chat = Chat::new(
                     hooks,
                     &free,
                     projects::projects_file(),
                     Arc::new(Launch::for_app),
-                );
+                )
+                .with_fallback_folder(projects::app_chat_folder());
                 app.manage(ChatState(chat.shared()));
                 Ok(())
             })
     }
 
     /// Sends one message. The first message (or the first after the process ended) starts `claude`.
+    /// Runs off the main thread: the first message may make the chat's folder, which on a Mac can
+    /// wait for the person to answer the system's Documents question.
     #[tauri::command]
-    fn send_message(app: AppHandle, chat: State<'_, ChatState>, text: String) {
-        lib_chat::send(&chat.0, &screen(&app), &text);
+    async fn send_message(
+        app: AppHandle,
+        chat: State<'_, ChatState>,
+        text: String,
+    ) -> Result<(), String> {
+        let shared = chat.0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            lib_chat::send(&shared, &screen(&app), &text);
+        })
+        .await
+        .map_err(|e| e.to_string())
     }
 
     /// Which step of the first-run setup the person is on. Runs off the main thread.

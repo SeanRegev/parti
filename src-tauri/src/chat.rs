@@ -12,6 +12,7 @@ use crate::claude::session::{Launch, Outcome, Session, SessionOptions};
 use crate::hooks::{status_of, Board, HookServer, Status};
 use crate::keeper::DoneTracker;
 use crate::projects::{self, AfterClose, Project};
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -21,11 +22,11 @@ use uuid::Uuid;
 /// Claude did not start (the session is kept).
 pub const DID_NOT_START: &str = "Claude לא התחיל. נסו לשלוח שוב.";
 /// The `claude` program is not on this computer.
-pub const NOT_FOUND: &str = "לא מצאנו את Claude במחשב. סגרו את Parti ופתחו אותו שוב כדי להתקין.";
+pub const NOT_FOUND: &str = "לא מצאנו את Claude במחשב.";
 /// Claude stopped before it answered.
 pub const STOPPED_MIDWAY: &str = "Claude נעצר באמצע. נסו לשלוח שוב.";
 /// Claude is signed out.
-pub const SIGNED_OUT: &str = "צריך להתחבר שוב ל-Claude. סגרו את Parti ופתחו אותו שוב כדי להתחבר.";
+pub const SIGNED_OUT: &str = "צריך להתחבר שוב ל-Claude.";
 /// The usage limit is used up for now.
 pub const LIMIT_REACHED: &str = "נגמרה המכסה לעכשיו. אפשר לנסות שוב כשהיא תתחדש.";
 /// Claude reported another error for the turn.
@@ -36,35 +37,59 @@ pub const STILL_WAITING: &str = "Claude עדיין לא ענה. אפשר לחכ�
 /// How long a turn may be completely quiet before the person is told.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(120);
 
-/// The plain line for what Claude reported (its own words, never shown). Sign-in and usage
-/// limit problems get their own line; anything else gets `otherwise`.
+/// Words Claude uses when the usage limit is used up. Checked first: the reset time that follows
+/// them can contain any digits.
+const LIMIT_PHRASES: [&str; 5] = [
+    "usage limit",
+    "limit reached",
+    "hit your limit",
+    "rate limit",
+    "rate_limit",
+];
+
+/// Words Claude uses when it is signed out or its sign-in has expired.
+const SIGNED_OUT_PHRASES: [&str; 8] = [
+    "not logged in",
+    "please run /login",
+    "invalid api key",
+    "oauth token has expired",
+    "oauth token revoked",
+    "authentication_error",
+    "authentication failed",
+    "please log in",
+];
+
+/// The plain line for what Claude reported (its own words, never shown). The usage limit and
+/// sign-in problems get their own line; anything else gets `otherwise`. A 401 counts only as a
+/// word of its own.
 pub fn failure_line(raw: &str, otherwise: &'static str) -> &'static str {
     let text = raw.to_lowercase();
-    let signed_out = [
-        "not logged in",
-        "log in",
-        "login",
-        "/login",
-        "invalid api key",
-        "authentication",
-        "oauth",
-        "401",
-    ];
-    if signed_out.iter().any(|w| text.contains(w)) {
-        return SIGNED_OUT;
-    }
-    if text.contains("limit") {
+    if LIMIT_PHRASES.iter().any(|w| text.contains(w)) {
         return LIMIT_REACHED;
+    }
+    let status_401 = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "401");
+    if status_401 || SIGNED_OUT_PHRASES.iter().any(|w| text.contains(w)) {
+        return SIGNED_OUT;
     }
     otherwise
 }
 
-/// The line for a process that ended before it confirmed its session.
-pub fn start_failure_line(outcome: &Outcome) -> &'static str {
+/// The line for a process that ended before it confirmed its session. `held` is Claude's own
+/// error text from that start, when it gave one.
+pub fn start_failure_line(outcome: &Outcome, held: Option<&str>) -> &'static str {
     if outcome.not_found() {
         return NOT_FOUND;
     }
-    failure_line(&outcome.stderr(), DID_NOT_START)
+    let words = format!("{}\n{}", outcome.stderr(), held.unwrap_or_default());
+    failure_line(&words, DID_NOT_START)
+}
+
+/// Whether a line means the setup should be checked again (Claude missing or signed out), so
+/// the setup card can come back.
+pub fn needs_setup(line: &str) -> bool {
+    line == NOT_FOUND || line == SIGNED_OUT
 }
 
 /// Where the chat's events, status and plain lines go. The app sends them to its window.
@@ -74,6 +99,8 @@ pub trait Screen: Send + Sync + 'static {
     fn notice(&self, text: &str);
     /// Claude is done (or gone): the app ends live mode in the apps.
     fn claude_done(&self) {}
+    /// Claude is missing or signed out: the screen checks the setup again.
+    fn check_setup(&self) {}
 }
 
 /// Makes the launch settings for each start. The app uses `Launch::for_app`.
@@ -108,6 +135,7 @@ pub struct Chat {
     projects_file: PathBuf,
     launch: LaunchFn,
     silence: Duration,
+    fallback: Option<PathBuf>,
 }
 
 /// The chat, shared by the app's commands and the threads that follow each process.
@@ -131,7 +159,15 @@ impl Chat {
             projects_file,
             launch,
             silence: SILENCE_LIMIT,
+            fallback: None,
         }
+    }
+
+    /// Where `claude` works for this run when the chat's folder cannot be made (for example
+    /// the person said no to Documents on a Mac). It is never saved as the chat's folder.
+    pub fn with_fallback_folder(mut self, folder: PathBuf) -> Chat {
+        self.fallback = Some(folder);
+        self
     }
 
     /// Changes how long a quiet turn waits before the person is told (tests use a short one).
@@ -206,7 +242,7 @@ fn launch(chat: &SharedChat, guard: &mut Chat, screen: &Arc<dyn Screen>, text: &
     guard.turn = Arc::new(Mutex::new(Turn::waiting()));
     let resumed = guard.started;
     let options = SessionOptions {
-        folder: guard.folder.clone(),
+        folder: working_folder(&guard.folder, guard.fallback.as_deref()),
         session_id: guard.session_id,
         resume: resumed,
     };
@@ -223,10 +259,25 @@ fn launch(chat: &SharedChat, guard: &mut Chat, screen: &Arc<dyn Screen>, text: &
         silence: guard.silence,
         file: guard.projects_file.clone(),
         text: text.to_string(),
+        told: Cell::new(false),
+        held: RefCell::new(None),
     };
     std::thread::spawn(move || follow_it.run());
     session.send(text);
     guard.session = Some(session);
+}
+
+/// The folder `claude` works in: the chat's folder, made now if missing (the free chat's folder
+/// is made at its first message, never at start). If it cannot be made, the fallback, for this
+/// run only.
+pub fn working_folder(folder: &std::path::Path, fallback: Option<&std::path::Path>) -> PathBuf {
+    if std::fs::create_dir_all(folder).is_ok() {
+        return folder.to_path_buf();
+    }
+    match fallback {
+        Some(other) if std::fs::create_dir_all(other).is_ok() => other.to_path_buf(),
+        _ => folder.to_path_buf(),
+    }
 }
 
 /// Follows one `claude` process until its event stream closes.
@@ -242,9 +293,27 @@ struct Follow {
     silence: Duration,
     file: PathBuf,
     text: String,
+    /// A plain line about this process was shown, so its end adds no second one.
+    told: Cell<bool>,
+    /// Claude's error from a resume that has not started yet: whether it is a missing session
+    /// is decided when the process ends.
+    held: RefCell<Option<String>>,
 }
 
 impl Follow {
+    /// Shows one plain line about this process; a missing or signed-out Claude also has the
+    /// setup checked again.
+    fn tell(&self, line: &str) {
+        self.told.set(true);
+        if !self.on_screen() {
+            return;
+        }
+        self.screen.notice(line);
+        if needs_setup(line) {
+            self.screen.check_setup();
+        }
+    }
+
     /// This process is still the chat on screen (not switched away from).
     fn on_screen(&self) -> bool {
         lock(&self.chat).session_id == self.id
@@ -312,13 +381,16 @@ impl Follow {
                 }
             }
         }
-        if !self.on_screen() {
-            return;
-        }
         if let ChatEvent::TurnFailed { message } = event {
-            self.screen.notice(failure_line(message, NO_ANSWER));
+            if self.resumed && !*confirmed {
+                *self.held.borrow_mut() = Some(message.clone());
+            } else {
+                self.tell(failure_line(message, NO_ANSWER));
+            }
         }
-        self.screen.event(event);
+        if self.on_screen() {
+            self.screen.event(event);
+        }
     }
 
     /// Tells the person once when a turn has been quiet for too long.
@@ -351,14 +423,14 @@ impl Follow {
                 }
             }
             Ok(AfterClose::DidNotStart) | Err(_) => {
-                if self.on_screen() {
-                    self.screen.notice(start_failure_line(&self.outcome));
+                if !self.told.get() {
+                    let held = self.held.borrow().clone();
+                    self.tell(start_failure_line(&self.outcome, held.as_deref()));
                 }
             }
             Ok(AfterClose::Nothing) => {
-                if unanswered && !self.outcome.stopped() && self.on_screen() {
-                    self.screen
-                        .notice(failure_line(&self.outcome.stderr(), STOPPED_MIDWAY));
+                if unanswered && !self.outcome.stopped() && !self.told.get() {
+                    self.tell(failure_line(&self.outcome.stderr(), STOPPED_MIDWAY));
                 }
             }
         }
@@ -402,7 +474,53 @@ mod tests {
     }
 
     #[test]
+    fn limit_is_read_before_sign_in_and_noise_is_not_a_limit() {
+        // The reset time after the bar holds "401": still the limit line.
+        assert_eq!(
+            failure_line("Claude AI usage limit reached|1740150000", NO_ANSWER),
+            LIMIT_REACHED
+        );
+        assert_eq!(
+            failure_line("5-hour limit reached \u{2219} resets 3pm", NO_ANSWER),
+            LIMIT_REACHED
+        );
+        // Node's warnings say "limit" too; a crash with them is not a used-up quota.
+        let noise =
+            "(node:4012) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. \
+                     Use emitter.setMaxListeners() to increase limit";
+        assert_eq!(failure_line(noise, STOPPED_MIDWAY), STOPPED_MIDWAY);
+        // 401 only as its own word.
+        assert_eq!(
+            failure_line("API Error: 401 {\"type\":\"error\"}", NO_ANSWER),
+            SIGNED_OUT
+        );
+        assert_eq!(failure_line("request id 74012", NO_ANSWER), NO_ANSWER);
+        assert_eq!(
+            failure_line(
+                "OAuth token has expired. Please obtain a new token",
+                NO_ANSWER
+            ),
+            SIGNED_OUT
+        );
+        // Lines no longer send people to restart: the setup card comes on its own.
+        assert!(!NOT_FOUND.contains("Parti"));
+        assert!(!SIGNED_OUT.contains("Parti"));
+    }
+
+    #[test]
+    fn the_screen_knows_the_still_waiting_line() {
+        // ui/chat.js hides this exact line when the answer comes.
+        assert!(include_str!("../../ui/chat.js").contains(STILL_WAITING));
+    }
+
+    #[test]
     fn start_failure_line_names_a_missing_program() {
-        assert_eq!(start_failure_line(&Outcome::default()), DID_NOT_START);
+        assert_eq!(start_failure_line(&Outcome::default(), None), DID_NOT_START);
+        assert_eq!(
+            start_failure_line(&Outcome::default(), Some("Not logged in")),
+            SIGNED_OUT
+        );
+        assert!(needs_setup(NOT_FOUND) && needs_setup(SIGNED_OUT));
+        assert!(!needs_setup(STILL_WAITING));
     }
 }

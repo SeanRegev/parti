@@ -4,7 +4,7 @@
 //! `claude` (and the `node` an older install needs) is not on it. The search therefore also
 //! looks in the folders where Claude's installers put it: `~/.local/bin` (Anthropic's native
 //! installer, the one Parti's own setup runs), `~/.claude/local` (the older local install),
-//! and Homebrew's and npm's folders.
+//! Homebrew's and npm's folders, and the node managers' folders (nvm, Volta, Bun).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ pub fn known_dirs(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
         if !windows {
             dirs.push(home.join(".claude").join("local"));
             dirs.push(home.join(".npm-global").join("bin"));
+            dirs.push(home.join(".volta").join("bin"));
+            dirs.push(home.join(".bun").join("bin"));
+            dirs.extend(nvm_dirs(home));
         }
     }
     if !windows {
@@ -33,6 +36,27 @@ pub fn known_dirs(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/usr/local/bin"));
     }
     dirs
+}
+
+/// The `bin` folder of each node version nvm installed, newest first.
+fn nvm_dirs(home: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(home.join(".nvm").join("versions").join("node")) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let numbers = name
+                .trim_start_matches('v')
+                .split('.')
+                .map(|part| part.parse().unwrap_or(0))
+                .collect();
+            (numbers, entry.path().join("bin"))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.into_iter().map(|(_, dir)| dir).collect()
 }
 
 /// The folders every Mac or Linux shell has; a Mac app opened from Finder gets only these.
@@ -101,7 +125,9 @@ pub fn child_path(
             unique.push(dir);
         }
     }
-    std::env::join_paths(unique).unwrap_or_default()
+    // A folder name that cannot be joined: keep the app's own PATH rather than none.
+    std::env::join_paths(unique)
+        .unwrap_or_else(|_| path_var.map(OsString::from).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -196,5 +222,48 @@ mod tests {
         // A bare program name adds no folder of its own; Windows gets no Mac folders.
         let bare = child_path(Path::new("claude"), None, None, true);
         assert!(bare.is_empty());
+    }
+
+    #[test]
+    fn child_path_keeps_the_app_path_when_a_folder_cannot_be_joined() {
+        // A folder name with the PATH separator in it cannot be joined: keep the app's own PATH
+        // rather than give claude none.
+        let (claude, original) = if cfg!(windows) {
+            (
+                PathBuf::from("C:\\odd\"name\\claude.exe"),
+                std::ffi::OsString::from("C:\\Windows;C:\\Tools"),
+            )
+        } else {
+            (
+                PathBuf::from("/odd:name/claude"),
+                std::ffi::OsString::from("/usr/bin:/bin"),
+            )
+        };
+        let joined = child_path(&claude, Some(&original), None, cfg!(windows));
+        assert_eq!(joined, original);
+    }
+
+    #[test]
+    fn mac_search_covers_nvm_volta_and_bun() {
+        let home = tempfile::tempdir().unwrap();
+        for version in ["v18.20.0", "v22.3.0"] {
+            std::fs::create_dir_all(
+                home.path()
+                    .join(".nvm/versions/node")
+                    .join(version)
+                    .join("bin"),
+            )
+            .unwrap();
+        }
+        let dirs = known_dirs(Some(home.path()), false);
+        assert!(dirs.contains(&home.path().join(".volta").join("bin")));
+        assert!(dirs.contains(&home.path().join(".bun").join("bin")));
+        let nvm: Vec<&PathBuf> = dirs
+            .iter()
+            .filter(|d| d.to_string_lossy().contains(".nvm"))
+            .collect();
+        // The newest node first.
+        assert_eq!(nvm.len(), 2);
+        assert!(nvm[0].to_string_lossy().contains("v22.3.0"));
     }
 }

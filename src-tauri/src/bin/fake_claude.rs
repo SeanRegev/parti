@@ -4,6 +4,7 @@
 //!   `FAKE_CLAUDE_SESSION_ID`, else `fake-session-1`. Prints an `init` line at start.
 //! - `FAKE_CLAUDE_MISSING_SESSION`, `FAKE_CLAUDE_FAIL_START`: startup failures (see `main`).
 //! - `FAKE_CLAUDE_STDERR`: printed on stderr at start.
+//! - `FAKE_CLAUDE_ERROR_START`: one error result with that text, no init, exit 1.
 //! - `FAKE_CLAUDE_CRASH` set: exits (code 1) right after the `init` line, like a dying process.
 //! - `FAKE_CLAUDE_RECORD` set: writes the arguments, the working folder and a few environment values
 //!   to that file as JSON,
@@ -42,6 +43,14 @@ fn main() {
     // `FAKE_CLAUDE_STDERR`: a line on stderr at start, as Claude prints its own problems.
     if let Ok(text) = std::env::var("FAKE_CLAUDE_STDERR") {
         eprintln!("{text}");
+    }
+    // `FAKE_CLAUDE_ERROR_START`: Claude's own error result with this text, no init, exit 1
+    // (as when it is signed out before a session starts).
+    if let Ok(text) = std::env::var("FAKE_CLAUDE_ERROR_START") {
+        let result = json!({"type": "result", "subtype": "success", "is_error": true,
+            "num_turns": 0, "result": text, "session_id": session_id});
+        println!("{result}");
+        std::process::exit(1);
     }
     if std::env::var_os("FAKE_CLAUDE_FAIL_START").is_some() {
         std::process::exit(1);

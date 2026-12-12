@@ -144,16 +144,14 @@ fn parse_user(value: &Value) -> Vec<ChatEvent> {
     }
 }
 
-/// A result line: `TurnDone`, after a `TurnFailed` when Claude reports an error. A failed start
-/// of a resumed session (`error_during_execution` with no turns) is not a failed turn: the app
-/// decides about it when the process ends.
+/// A result line: `TurnDone`, after a `TurnFailed` when Claude reports an error. Every error
+/// result is a failed turn here; the chat decides whether to show it (a resume that has not
+/// started yet may only mean the session is missing, which the chat handles itself).
 fn parse_result(value: &Value) -> Vec<ChatEvent> {
     let mut events = Vec::new();
     let is_error = value.get("is_error").and_then(Value::as_bool) == Some(true);
     let subtype = str_field(value, "subtype");
-    let failed_start = subtype == "error_during_execution"
-        && value.get("num_turns").and_then(Value::as_u64) == Some(0);
-    if (is_error || subtype.starts_with("error")) && !failed_start {
+    if is_error || subtype.starts_with("error") {
         let mut message = str_field(value, "result");
         if message.is_empty() {
             message = subtype;
@@ -268,12 +266,17 @@ mod tests {
                 message: "error_max_turns".to_string()
             }
         );
-        // A resume of a missing session is decided when the process ends, not shown as a turn.
-        let missing = parse_events(
+        // A failure before any turn is still a failed turn; the chat decides what to show.
+        let first = parse_events(
             r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0}"#,
         );
-        assert_eq!(missing.len(), 1);
-        assert!(matches!(missing[0], ChatEvent::TurnDone { .. }));
+        assert_eq!(
+            first[0],
+            ChatEvent::TurnFailed {
+                message: "error_during_execution".to_string()
+            }
+        );
+        assert!(matches!(first[1], ChatEvent::TurnDone { .. }));
     }
 
     const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"C:\\work","session_id":"2b32-aaaa","tools":["Read","Glob","mcp__arch-apps__apps_status"]}"#;
