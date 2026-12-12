@@ -15,6 +15,17 @@
         <button id="stop" type="button" class="stop" hidden>עצור</button>
       </header>
 
+      <section id="setup" class="p-card setup" hidden aria-live="polite"></section>
+
+      <section id="projects" class="projects" aria-label="פרויקטים">
+        <ul id="project-list" class="project-list"></ul>
+        <form id="project-add" class="project-add">
+          <input id="project-folder" dir="auto" aria-label="תיקיית הפרויקט" placeholder="נתיב לתיקיית הפרויקט" />
+          <button type="submit" class="p-btn">הוספת פרויקט</button>
+        </form>
+        <p id="project-notice" class="notice" role="alert" hidden></p>
+      </section>
+
       <section id="apps" class="apps" aria-label="תוכנות"></section>
 
       <section id="log" class="log" aria-live="polite"></section>

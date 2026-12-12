@@ -83,6 +83,8 @@ mod chat {
     use parti_lib::hooks::{
         set_read_only_tools, status_of, AskRequest, Board, Decision, HookServer, Status,
     };
+    use parti_lib::projects::{self, Project};
+    use parti_lib::setup;
     use parti_lib::keeper::{AppState, DoneTracker, Keeper};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -111,7 +113,17 @@ mod chat {
                 answer_permission,
                 stop_turn,
                 apps_status,
-                connect_app
+                connect_app,
+                setup_state,
+                install_claude,
+                sign_in,
+                mac_permission_cards,
+                open_setting,
+                confirm_mac_permissions,
+                add_project,
+                list_projects,
+                remove_project,
+                open_project
             ])
             .setup(|app| {
                 let hooks = HookServer::start();
@@ -159,6 +171,7 @@ mod chat {
                 resume: chat.started,
             };
             chat.started = true;
+            let _ = parti_lib::projects::mark_started(chat.session_id);
             let mut session = Session::start(options, &chat.hooks);
             let events = session.events();
             let board = chat.hooks.board();
@@ -168,6 +181,85 @@ mod chat {
         if let Some(session) = chat.session.as_mut() {
             session.send(&text);
         }
+        Ok(())
+    }
+
+    /// Which step of the first-run setup the person is on. Runs off the main thread.
+    #[tauri::command]
+    async fn setup_state() -> Result<setup::SetupStep, String> {
+        tauri::async_runtime::spawn_blocking(setup::setup_state)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Installs Claude with no window; the error is one plain line.
+    #[tauri::command]
+    async fn install_claude() -> Result<(), String> {
+        tauri::async_runtime::spawn_blocking(setup::install_claude)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Starts the sign-in; only the browser shows.
+    #[tauri::command]
+    async fn sign_in() -> Result<(), String> {
+        tauri::async_runtime::spawn_blocking(setup::sign_in)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    fn mac_permission_cards() -> Vec<setup::PermissionCard> {
+        setup::mac_permission_cards()
+    }
+
+    #[tauri::command]
+    fn open_setting(id: String) -> Result<(), String> {
+        setup::open_setting(&id).map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    fn confirm_mac_permissions() -> Result<(), String> {
+        setup::confirm_mac_permissions().map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    fn add_project(folder: String) -> Result<Project, String> {
+        projects::add_project(&PathBuf::from(folder.trim())).map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    fn list_projects() -> Vec<Project> {
+        projects::list_projects()
+    }
+
+    /// Takes the project off the list; the folder stays.
+    #[tauri::command]
+    fn remove_project(session_id: String) -> Result<(), String> {
+        let id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+        projects::remove_project(id).map_err(|e| e.to_string())
+    }
+
+    /// Makes this project the chat: its folder and its one session, resumed if it has started.
+    #[tauri::command]
+    fn open_project(chat: State<'_, ChatState>, session_id: String) -> Result<(), String> {
+        let id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+        let project = projects::list_projects()
+            .into_iter()
+            .find(|p| p.session_id == id)
+            .ok_or_else(|| "הפרויקט לא נמצא".to_string())?;
+        let mut chat = chat
+            .lock()
+            .map_err(|_| "the chat is not available".to_string())?;
+        chat.hooks.deny_pending();
+        if let Some(mut session) = chat.session.take() {
+            session.stop();
+        }
+        chat.folder = project.folder;
+        chat.session_id = project.session_id;
+        chat.started = project.started;
         Ok(())
     }
 

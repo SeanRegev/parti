@@ -213,3 +213,15 @@ textarea:focus-visible {
 .app-detail { flex-basis: 100%; color: var(--p-ink-2); font-size: var(--p-text-sm); overflow-wrap: anywhere; }
 .p-light[data-state="connected"]::before { content: "\2713"; color: var(--p-bg-raised); font-size: 13px; font-weight: 700; }
 .p-light[data-state="needs-you"]::before { content: "!"; color: var(--p-bg-raised); font-size: 14px; font-weight: 700; }
+
+/* First-run setup and projects (tokens from parti-tokens.css). */
+.setup { padding: var(--p-space-5); margin: var(--p-space-3) 0; display: grid; gap: var(--p-space-3); }
+.setup h2 { margin: 0; font-size: var(--p-text-2xl); }
+.setup p { margin: 0; font-size: var(--p-text-base); }
+.setup .perm-card { padding: var(--p-space-4); display: grid; gap: var(--p-space-2); }
+.setup .perm-picture { border: 1px dashed var(--p-line-strong); padding: var(--p-space-4); font-size: var(--p-text-sm); color: var(--p-ink-3); text-align: center; }
+.project-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--p-space-2); }
+.project-list li { display: flex; gap: var(--p-space-2); align-items: center; padding: var(--p-space-3); }
+.project-list .project-name { flex: 1; font-size: var(--p-text-xl); }
+.project-add { display: flex; gap: var(--p-space-2); margin-top: var(--p-space-2); }
+.project-add input { flex: 1; }

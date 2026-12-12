@@ -86,7 +86,7 @@ test("ask_shows_two_buttons_with_plain_label", async ({ page }) => {
   await expect(buttons.nth(1)).toHaveText("לא לאשר");
 
   await buttons.nth(0).click();
-  const calls = (await page.evaluate(() => window.__calls)).filter((c) => c.command !== "apps_status");
+  const calls = (await page.evaluate(() => window.__calls)).filter((c) => !["apps_status", "setup_state", "list_projects"].includes(c.command));
   expect(calls).toEqual([{ command: "answer_permission", args: { id: "abc123", allow: true } }]);
   await expect(page.locator("#ask")).toBeHidden();
 });
@@ -100,7 +100,7 @@ test("stop_button_calls_stop_turn", async ({ page }) => {
   await expect(stop).toBeVisible();
   await stop.click();
 
-  const calls = (await page.evaluate(() => window.__calls)).filter((c) => c.command !== "apps_status");
+  const calls = (await page.evaluate(() => window.__calls)).filter((c) => !["apps_status", "setup_state", "list_projects"].includes(c.command));
   expect(calls).toEqual([{ command: "stop_turn", args: undefined }]);
 });
 

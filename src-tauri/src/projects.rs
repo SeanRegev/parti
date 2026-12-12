@@ -1,1 +1,174 @@
+//! Projects: one chat per project folder. Saved as JSON in the app's data folder, written
+//! atomically (temp file, then rename). Removing a project never touches the folder itself.
 
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+/// One project: a folder and the one chat that belongs to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub folder: PathBuf,
+    pub session_id: Uuid,
+    /// `true` once the chat has had its first message, so the next start resumes it
+    /// (`--resume <session_id>`) instead of starting a new one.
+    #[serde(default)]
+    pub started: bool,
+}
+
+/// The file with the list of projects.
+pub fn projects_file() -> PathBuf {
+    crate::claude::session::app_data_dir().join("projects.json")
+}
+
+/// Reads the list. A missing or unreadable file is an empty list.
+pub fn list_projects_in(file: &Path) -> Vec<Project> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save(file: &Path, projects: &[Project]) -> io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = file.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(projects).map_err(io::Error::other)?;
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, file)
+}
+
+/// Adds a folder as a project. The same folder again gives the same project (and session).
+/// The folder must exist.
+pub fn add_project_in(file: &Path, folder: &Path) -> io::Result<Project> {
+    if !folder.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "התיקייה לא נמצאה",
+        ));
+    }
+    let mut projects = list_projects_in(file);
+    if let Some(found) = projects.iter().find(|p| p.folder == folder) {
+        return Ok(found.clone());
+    }
+    let name = folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.display().to_string());
+    let project = Project {
+        name,
+        folder: folder.to_path_buf(),
+        session_id: Uuid::new_v4(),
+        started: false,
+    };
+    projects.push(project.clone());
+    save(file, &projects)?;
+    Ok(project)
+}
+
+/// Remembers that the project's chat has started, so it resumes next time.
+pub fn mark_started_in(file: &Path, session_id: Uuid) -> io::Result<()> {
+    let mut projects = list_projects_in(file);
+    if let Some(p) = projects.iter_mut().find(|p| p.session_id == session_id) {
+        p.started = true;
+        save(file, &projects)?;
+    }
+    Ok(())
+}
+
+/// Takes a project off the list. The folder and its files stay where they are.
+pub fn remove_project_in(file: &Path, session_id: Uuid) -> io::Result<()> {
+    let mut projects = list_projects_in(file);
+    projects.retain(|p| p.session_id != session_id);
+    save(file, &projects)
+}
+
+pub fn add_project(folder: &Path) -> io::Result<Project> {
+    add_project_in(&projects_file(), folder)
+}
+
+pub fn list_projects() -> Vec<Project> {
+    list_projects_in(&projects_file())
+}
+
+pub fn remove_project(session_id: Uuid) -> io::Result<()> {
+    remove_project_in(&projects_file(), session_id)
+}
+
+pub fn mark_started(session_id: Uuid) -> io::Result<()> {
+    mark_started_in(&projects_file(), session_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_with_hebrew_folder_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("בית משפחת כהן");
+        std::fs::create_dir(&folder).unwrap();
+        let file = dir.path().join("data").join("projects.json");
+        let added = add_project_in(&file, &folder).unwrap();
+        assert_eq!(added.name, "בית משפחת כהן");
+        let listed = list_projects_in(&file);
+        assert_eq!(listed, vec![added]);
+        assert_eq!(listed[0].folder, folder);
+        // Saved as readable Hebrew, and no temp file is left behind.
+        assert!(std::fs::read_to_string(&file).unwrap().contains("בית משפחת כהן"));
+        assert!(!file.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn same_project_resumes_same_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        let file = dir.path().join("projects.json");
+        let first = add_project_in(&file, &folder).unwrap();
+        let again = add_project_in(&file, &folder).unwrap();
+        assert_eq!(first.session_id, again.session_id);
+        assert_eq!(list_projects_in(&file).len(), 1);
+        assert!(!first.started);
+        mark_started_in(&file, first.session_id).unwrap();
+        assert!(list_projects_in(&file)[0].started);
+        assert_eq!(list_projects_in(&file)[0].session_id, first.session_id);
+        // An unknown session changes nothing.
+        mark_started_in(&file, Uuid::new_v4()).unwrap();
+        let other = dir.path().join("q");
+        std::fs::create_dir(&other).unwrap();
+        let second = add_project_in(&file, &other).unwrap();
+        assert_ne!(second.session_id, first.session_id);
+    }
+
+    #[test]
+    fn removing_project_keeps_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("פרויקט");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("plan.dwg"), b"x").unwrap();
+        let file = dir.path().join("projects.json");
+        let project = add_project_in(&file, &folder).unwrap();
+        remove_project_in(&file, project.session_id).unwrap();
+        assert!(list_projects_in(&file).is_empty());
+        assert!(folder.join("plan.dwg").is_file());
+    }
+
+    #[test]
+    fn missing_folder_and_bad_file_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("projects.json");
+        assert!(add_project_in(&file, &dir.path().join("nope")).is_err());
+        std::fs::write(&file, "not json").unwrap();
+        assert!(list_projects_in(&file).is_empty());
+        assert!(list_projects_in(&dir.path().join("none.json")).is_empty());
+    }
+
+    #[test]
+    fn default_file_is_in_the_data_dir() {
+        assert!(projects_file().ends_with("projects.json"));
+    }
+}
