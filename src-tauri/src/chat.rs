@@ -138,6 +138,8 @@ pub struct Chat {
     started: bool,
     /// The free chat: its folder is made when needed. A project's folder is never made.
     free: bool,
+    /// Counts Stop (switching stops too): a message whose start waited across one is dropped.
+    stops: u64,
     session: Option<Session>,
     turn: Arc<Mutex<Turn>>,
     projects_file: PathBuf,
@@ -164,6 +166,7 @@ impl Chat {
             session_id: project.session_id,
             started: project.started,
             free: project.free,
+            stops: 0,
             session: None,
             turn: Arc::default(),
             projects_file,
@@ -220,6 +223,7 @@ impl Chat {
         }
         // A new turn record: the stopped process's thread keeps the old one.
         self.turn = Arc::default();
+        self.stops += 1;
     }
 
     /// Makes `project` the chat: its folder and its one session, resumed if it has started.
@@ -243,8 +247,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// is made (on a Mac that can wait for the person to answer the Documents question, and Stop,
 /// switching and the rest must still work meanwhile). A project whose folder is missing is not
 /// started at all, and its session is left as it is.
+/// If Stop is pressed or another chat is opened during that wait, the message is dropped.
 pub fn send(chat: &SharedChat, screen: &Arc<dyn Screen>, text: &str) {
-    let (id, folder, free, fallback, make_folder) = {
+    let (stops, folder, free, fallback, make_folder) = {
         let mut guard = lock(chat);
         let id = guard.session_id;
         let running =
@@ -257,7 +262,7 @@ pub fn send(chat: &SharedChat, screen: &Arc<dyn Screen>, text: &str) {
             return;
         }
         (
-            id,
+            guard.stops,
             guard.folder.clone(),
             guard.free,
             guard.fallback.clone(),
@@ -273,11 +278,12 @@ pub fn send(chat: &SharedChat, screen: &Arc<dyn Screen>, text: &str) {
         return;
     };
     let mut guard = lock(chat);
-    if guard.session_id != id {
-        // Switched to another chat meanwhile: the message goes to the chat on screen now.
-        drop(guard);
-        return send(chat, screen, text);
+    if guard.stops != stops {
+        // Stop was pressed, or another chat was opened, while the folder was made: the message
+        // belonged to what was stopped (its log is gone), so it is dropped and nothing starts.
+        return;
     }
+    let id = guard.session_id;
     let running = guard.session.is_some() && guard.hooks.status(&id.to_string()) != Status::Exited;
     if running {
         // Another message started it meanwhile.

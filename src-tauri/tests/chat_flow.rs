@@ -592,3 +592,81 @@ fn making_the_free_chat_folder_does_not_hold_the_chat() {
         screen.all()
     );
 }
+
+/// A chat on the free chat whose folder maker waits until released, and the sender thread.
+fn send_while_folder_waits(
+    rig: &Rig,
+) -> (
+    SharedChat,
+    Arc<RecordingScreen>,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let chat = Chat::new(
+        HookServer::start(),
+        &rig.free_chat(),
+        rig.file.clone(),
+        rig.launch(),
+    )
+    .with_folder_maker(Arc::new(move |folder: &Path| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+        std::fs::create_dir_all(folder)
+    }))
+    .shared();
+    let screen = Arc::new(RecordingScreen::default());
+    let sender = {
+        let (chat, screen) = (chat.clone(), screen.clone());
+        std::thread::spawn(move || send(&chat, &screen, "שלום"))
+    };
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the folder is being made");
+    (chat, screen, release_tx, sender)
+}
+
+#[test]
+fn message_is_dropped_when_the_chat_switches_during_the_folder_wait() {
+    let rig = rig(TURN, &[]);
+    let folder = rig.dir.path().join("פרויקט");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = projects::add_project_in(&rig.file, &folder).unwrap();
+    let (chat, screen, release, sender) = send_while_folder_waits(&rig);
+    chat.lock().unwrap().switch_to(&project);
+    release.send(()).unwrap();
+    sender.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    // The message belonged to the free chat: it is not sent to the project.
+    assert!(
+        !rig.record.exists(),
+        "claude must not start in the new chat"
+    );
+    assert!(screen.all().is_empty(), "{:?}", screen.all());
+    assert!(!projects::list_projects_in(&rig.file)
+        .iter()
+        .any(|p| p.session_id == project.session_id && p.started));
+}
+
+#[test]
+fn stop_during_the_folder_wait_cancels_the_start() {
+    let rig = rig(TURN, &[]);
+    let (chat, screen, release, sender) = send_while_folder_waits(&rig);
+    chat.lock().unwrap().stop();
+    release.send(()).unwrap();
+    sender.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!rig.record.exists(), "claude must not start after Stop");
+    assert!(screen.all().is_empty(), "{:?}", screen.all());
+    // The next message (folder made normally) starts it.
+    drop(release);
+    let fresh = rig.chat();
+    send(&fresh, &screen, "שוב");
+    assert!(
+        wait_until(|| screen.texts().len() == 1),
+        "{:?}",
+        screen.all()
+    );
+}
