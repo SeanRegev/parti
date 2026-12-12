@@ -119,3 +119,15 @@ test("no_programmer_words", async ({ page }) => {
   expect(text).not.toMatch(PROGRAMMER_WORDS);
   expect(text).toContain("לא הושלם");
 });
+
+test("still_waiting_line_goes_when_the_reply_comes", async ({ page }) => {
+  await open(page);
+  await feed(page, "chat:notice", "Claude עדיין לא ענה. אפשר לחכות עוד, או לעצור ולשלוח שוב.");
+  await expect(page.locator("#notice")).toBeVisible();
+  await feed(page, "chat:event", { kind: "text", text: "הנה התשובה" });
+  await expect(page.locator("#notice")).toBeHidden();
+  // Any other line stays until the next message.
+  await feed(page, "chat:notice", "Claude נעצר באמצע. נסו לשלוח שוב.");
+  await feed(page, "chat:event", { kind: "text", text: "עוד" });
+  await expect(page.locator("#notice")).toBeVisible();
+});

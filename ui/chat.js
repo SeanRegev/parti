@@ -190,7 +190,13 @@ function showStatus(status) {
   elements.stop.hidden = !(status === "working" || status === "needs_you");
 }
 
+// The app's "still no answer" line (chat.rs STILL_WAITING): it goes as soon as Claude answers.
+const STILL_WAITING = "Claude עדיין לא ענה. אפשר לחכות עוד, או לעצור ולשלוח שוב.";
+
 function handleEvent(event) {
+  if (event.kind !== "limits" && event.kind !== "init" && elements.notice.textContent === STILL_WAITING) {
+    elements.notice.hidden = true;
+  }
   switch (event.kind) {
     case "text":
       addMessage("claude", event.text);

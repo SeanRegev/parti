@@ -114,11 +114,20 @@ test("mac_permissions_are_never_a_setup_step", async ({ page }) => {
   expect((await called(page, "mac_permission_cards")).length).toBe(0);
 });
 
-test("a_chat_notice_checks_the_setup_again", async ({ page }) => {
+test("setup_check_from_the_app_shows_the_sign_in_again", async ({ page }) => {
   await open(page, { step: "ready" });
   await page.evaluate(() => (window.__script.step = "sign_in"));
-  await feed(page, "chat:notice", "צריך להתחבר שוב ל-Claude.");
+  await feed(page, "setup:check", null);
   await expect(page.locator("#setup")).toContainText("התחברות");
+});
+
+test("other_chat_lines_do_not_check_the_setup", async ({ page }) => {
+  await open(page, { step: "ready" });
+  await expect(page.locator("#setup")).toBeHidden();
+  const before = (await called(page, "setup_state")).length;
+  await feed(page, "chat:notice", "Claude עדיין לא ענה. אפשר לחכות עוד, או לעצור ולשלוח שוב.");
+  await page.waitForTimeout(200);
+  expect((await called(page, "setup_state")).length).toBe(before);
 });
 
 test("free_chat_is_first_open_and_cannot_be_removed", async ({ page }) => {

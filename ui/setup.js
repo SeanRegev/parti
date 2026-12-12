@@ -188,9 +188,9 @@
     });
   }
 
-  // A plain line from the chat may mean Claude needs a sign-in again: look at the setup again.
+  // The app found Claude missing or signed out: look at the setup again, so its card comes back.
   const events = window.__TAURI__ && window.__TAURI__.event;
-  if (events) events.listen("chat:notice", () => refresh());
+  if (events) events.listen("setup:check", () => refresh());
 
   refresh();
   loadProjects();
