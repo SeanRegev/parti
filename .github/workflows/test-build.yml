@@ -1,0 +1,65 @@
+# Manual test build: makes the Mac .dmg and the Windows setup, uploads them as downloads of the run
+# (Actions > this run > Artifacts) and publishes nothing.
+name: test build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            os: macos-latest
+            args: --target universal-apple-darwin --bundles dmg
+            artifact: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - name: Windows
+            os: windows-latest
+            args: --bundles nsis
+            artifact: src-tauri/target/release/bundle/nsis/*-setup.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the bridges (the Python side; private repo for now)
+        uses: actions/checkout@v4
+        with:
+          repository: SeanRegev/architecture-apps-mcp
+          ref: 3c9d685
+          path: bridges
+          token: ${{ secrets.BRIDGES_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Bundle Python and the bridges (Mac)
+        if: matrix.os == 'macos-latest'
+        run: scripts/bundle-python.sh bridges/server python3
+
+      - name: Bundle Python and the bridges (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: scripts/bundle-python.ps1 -Bridges bridges/server
+
+      - name: Build the installer
+        run: cargo tauri build ${{ matrix.args }}
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: parti-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error

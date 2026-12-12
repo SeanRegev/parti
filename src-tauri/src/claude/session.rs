@@ -74,12 +74,9 @@ impl Launch {
     }
 }
 
-/// The Python the app runs (the chat's tools and the keeper): `ARCHAPP_PYTHON`, else `python`
-/// (`python3` off Windows).
+/// The Python the app runs (the chat's tools and the keeper): see `bundled::bundled_python`.
 pub fn python_command() -> PathBuf {
-    std::env::var_os("ARCHAPP_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }))
+    crate::bundled::bundled_python()
 }
 
 /// The app's own data folder. Everything the app writes for a chat goes under it.

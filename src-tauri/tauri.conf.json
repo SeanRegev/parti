@@ -26,6 +26,7 @@
     "active": true,
     "targets": "all",
     "icon": ["icons/icon.png", "icons/icon.ico"],
+    "resources": { "python-bundle": "python" },
     "macOS": {
       "signingIdentity": "-"
     }

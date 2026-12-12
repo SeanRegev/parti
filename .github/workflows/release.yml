@@ -25,12 +25,31 @@ jobs:
         include:
           - name: Mac
             os: macos-latest
-            args: --target universal-apple-darwin
+            args: --target universal-apple-darwin --bundles dmg
           - name: Windows
             os: windows-latest
-            args: ""
+            args: --bundles nsis
     steps:
       - uses: actions/checkout@v4
+
+      - name: Get the bridges (the Python side; private repo for now)
+        uses: actions/checkout@v4
+        with:
+          repository: SeanRegev/architecture-apps-mcp
+          ref: 3c9d685
+          path: bridges
+          token: ${{ secrets.BRIDGES_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Bundle Python and the bridges (Mac)
+        if: matrix.os == 'macos-latest'
+        run: scripts/bundle-python.sh bridges/server python3
+
+      - name: Bundle Python and the bridges (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: scripts/bundle-python.ps1 -Bridges bridges/server
 
       - uses: dtolnay/rust-toolchain@stable
         with:
