@@ -1,9 +1,45 @@
-//! Finds the user's own `claude` program.
+//! Finds the user's own `claude` program, and the PATH its process gets.
+//!
+//! A Mac app opened from Finder gets only `/usr/bin:/bin:/usr/sbin:/sbin` as its PATH, so
+//! `claude` (and the `node` an older install needs) is not on it. The search therefore also
+//! looks in the folders where Claude's installers put it: `~/.local/bin` (Anthropic's native
+//! installer, the one Parti's own setup runs), `~/.claude/local` (the older local install),
+//! and Homebrew's and npm's folders.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// The program's file name on this system.
+fn program_name() -> &'static str {
+    if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    }
+}
+
+/// Folders where Claude's installers put `claude`, in the order they are searched.
+pub fn known_dirs(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local").join("bin"));
+        if !windows {
+            dirs.push(home.join(".claude").join("local"));
+            dirs.push(home.join(".npm-global").join("bin"));
+        }
+    }
+    if !windows {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
+
+/// The folders every Mac or Linux shell has; a Mac app opened from Finder gets only these.
+const SYSTEM_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// Finds `claude`: the `ARCHAPP_CLAUDE` override first (used by tests), then the
-/// PATH, then the standard install folder `~/.local/bin`.
+/// PATH, then the folders in `known_dirs`.
 pub fn find_claude() -> Option<PathBuf> {
     find_claude_with(&|name| std::env::var(name).ok())
 }
@@ -11,11 +47,7 @@ pub fn find_claude() -> Option<PathBuf> {
 /// Same search with the environment supplied by the caller, so tests never
 /// change real environment variables.
 pub fn find_claude_with(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
-    };
+    let name = program_name();
 
     if let Some(path) = env("ARCHAPP_CLAUDE").filter(|p| !p.trim().is_empty()) {
         let path = PathBuf::from(path);
@@ -33,9 +65,43 @@ pub fn find_claude_with(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
         }
     }
 
-    let home = env("HOME").or_else(|| env("USERPROFILE"))?;
-    let candidate = PathBuf::from(home).join(".local").join("bin").join(name);
-    candidate.is_file().then_some(candidate)
+    let home = env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .map(PathBuf::from);
+    known_dirs(home.as_deref(), cfg!(windows))
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The PATH for the `claude` process: the folder `claude` is in, then the app's own PATH,
+/// then the installers' folders and (Mac and Linux) the system folders, each once. So a
+/// `claude` that needs `node`, and the programs Claude itself runs, are found even when the
+/// app was opened from Finder.
+pub fn child_path(
+    claude: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+    windows: bool,
+) -> OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = claude.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Some(var) = path_var {
+        dirs.extend(std::env::split_paths(var));
+    }
+    dirs.extend(known_dirs(home, windows));
+    if !windows {
+        dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
+    }
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        if !dir.as_os_str().is_empty() && !unique.contains(&dir) {
+            unique.push(dir);
+        }
+    }
+    std::env::join_paths(unique).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -83,5 +149,52 @@ mod tests {
         std::fs::write(dir.path().join(name), b"").expect("write stand-in");
         let env = lookup(&[("PATH", dir.path().display().to_string())]);
         assert_eq!(find_claude_with(&env), Some(dir.path().join(name)));
+    }
+
+    #[test]
+    fn finds_claude_where_the_installer_puts_it() {
+        // Parti's setup runs Anthropic's installer, which puts claude in ~/.local/bin. A Mac app
+        // opened from Finder does not have that folder on its PATH.
+        let home = tempfile::tempdir().expect("temp dir");
+        let bin = home.path().join(".local").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(program_name()), b"").unwrap();
+        let env = lookup(&[
+            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_string()),
+            ("HOME", home.path().display().to_string()),
+        ]);
+        assert_eq!(find_claude_with(&env), Some(bin.join(program_name())));
+    }
+
+    #[test]
+    fn known_dirs_cover_every_installer() {
+        let home = Path::new("/Users/dana");
+        let mac = known_dirs(Some(home), false);
+        assert_eq!(mac[0], home.join(".local").join("bin"));
+        assert!(mac.contains(&home.join(".claude").join("local")));
+        assert!(mac.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(mac.contains(&PathBuf::from("/usr/local/bin")));
+        let windows = known_dirs(Some(home), true);
+        assert_eq!(windows, vec![home.join(".local").join("bin")]);
+        assert!(known_dirs(None, true).is_empty());
+    }
+
+    #[test]
+    fn child_path_adds_claude_folder_and_installer_folders_once() {
+        let home = Path::new("/Users/dana");
+        let claude = home.join(".local").join("bin").join("claude");
+        let finder_path = std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
+        let joined = child_path(&claude, Some(&finder_path), Some(home), false);
+        let dirs: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(dirs[0], home.join(".local").join("bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin")));
+        let mut sorted = dirs.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), dirs.len(), "each folder once: {dirs:?}");
+        // A bare program name adds no folder of its own; Windows gets no Mac folders.
+        let bare = child_path(Path::new("claude"), None, None, true);
+        assert!(bare.is_empty());
     }
 }

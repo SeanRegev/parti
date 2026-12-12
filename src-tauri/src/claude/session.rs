@@ -6,7 +6,7 @@
 //! CC-Dashboard launch rules in `loadout.js` and `hooks-settings.js`.
 
 use super::events::{parse_events, ChatEvent};
-use super::locate::find_claude;
+use super::locate::{child_path, find_claude};
 use crate::hooks::{set_status, HookServer, Status};
 use crate::mcp_config::{write_launcher, write_mcp_config, write_settings};
 use serde_json::json;
@@ -62,14 +62,27 @@ pub struct Launch {
 impl Launch {
     /// The real launch: the user's `claude`, the bundled-or-PATH Python, the app's data dir,
     /// and this program as the hook relay.
+    ///
+    /// The process gets a full PATH (see `child_path`): a Mac app opened from Finder has almost
+    /// none, and `claude` or the programs it runs would not be found.
     pub fn for_app() -> Launch {
         let python = python_command();
+        let claude = find_claude().unwrap_or_else(|| PathBuf::from("claude"));
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let path = child_path(
+            &claude,
+            std::env::var_os("PATH").as_deref(),
+            home.as_deref(),
+            cfg!(windows),
+        );
         Launch {
-            claude: find_claude().unwrap_or_else(|| PathBuf::from("claude")),
+            claude,
             python,
             data_dir: app_data_dir(),
             hook_exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("parti")),
-            extra_env: Vec::new(),
+            extra_env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
         }
     }
 }
@@ -147,6 +160,10 @@ pub struct Outcome {
     /// stdout carried a result of `error_during_execution` with no turns.
     pub(crate) error_result: AtomicBool,
     stopped: AtomicBool,
+    /// The process could not be started at all.
+    did_not_run: AtomicBool,
+    /// ... because the program was not there.
+    not_found: AtomicBool,
 }
 
 impl Outcome {
@@ -163,6 +180,21 @@ impl Outcome {
     /// The app ended the process itself (Stop, or switching project).
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// The process could not be started at all (no program, or its files could not be written).
+    pub fn did_not_run(&self) -> bool {
+        self.did_not_run.load(Ordering::SeqCst)
+    }
+
+    /// The process could not be started because `claude` was not there.
+    pub fn not_found(&self) -> bool {
+        self.not_found.load(Ordering::SeqCst)
+    }
+
+    /// What the process wrote on stderr (complete once the event stream has closed).
+    pub fn stderr(&self) -> String {
+        self.stderr.lock().map(|s| s.clone()).unwrap_or_default()
     }
 }
 
@@ -258,7 +290,11 @@ impl Session {
                     events: Some(rx),
                 }
             }
-            Err(_) => {
+            Err(error) => {
+                outcome.did_not_run.store(true, Ordering::SeqCst);
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    outcome.not_found.store(true, Ordering::SeqCst);
+                }
                 set_status(&board, &id, Status::Exited);
                 drop(tx);
                 Session {
@@ -458,6 +494,8 @@ mod tests {
     fn launch_for_app_uses_the_app_data_dir() {
         let launch = Launch::for_app();
         assert_eq!(launch.data_dir, app_data_dir());
-        assert!(launch.extra_env.is_empty());
+        // Only the PATH is added: the full one, so claude is found from a Mac app too.
+        let keys: Vec<&str> = launch.extra_env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["PATH"]);
     }
 }
