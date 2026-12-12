@@ -492,3 +492,103 @@ fn refused_documents_folder_works_elsewhere_and_is_not_saved() {
     assert_eq!(rig.free_chat().folder, documents.join("Parti"));
     assert_eq!(chat.lock().unwrap().folder(), documents.join("Parti"));
 }
+
+#[test]
+fn project_with_a_missing_folder_does_not_start_and_keeps_its_session() {
+    let rig = rig(TURN, &[]);
+    let folder = rig.dir.path().join("בית שהועבר");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = projects::add_project_in(&rig.file, &folder).unwrap();
+    projects::mark_started_in(&rig.file, project.session_id).unwrap();
+    let project = projects::list_projects_in(&rig.file)
+        .into_iter()
+        .find(|p| p.session_id == project.session_id)
+        .unwrap();
+    // Moved away, or on a drive that is not plugged in.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let fallback = rig.dir.path().join("app-chat");
+    let chat = Chat::new(
+        HookServer::start(),
+        &rig.free_chat(),
+        rig.file.clone(),
+        rig.launch(),
+    )
+    .with_fallback_folder(fallback.clone())
+    .shared();
+    chat.lock().unwrap().switch_to(&project);
+    let screen = Arc::new(RecordingScreen::default());
+    send(&chat, &screen, "שלום");
+    assert!(
+        wait_until(|| !screen.notices().is_empty()),
+        "{:?}",
+        screen.all()
+    );
+    assert_eq!(
+        screen.notices(),
+        vec![chat::PROJECT_FOLDER_MISSING.to_string()]
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    // Claude never started, no folder was made, and the project's session is untouched.
+    assert!(!rig.record.exists(), "claude must not start");
+    assert!(!folder.exists(), "no empty folder is made");
+    assert!(
+        !fallback.exists(),
+        "a project never falls back to the app folder"
+    );
+    let saved = projects::list_projects_in(&rig.file)
+        .into_iter()
+        .find(|p| p.folder == folder)
+        .expect("still on the list");
+    assert_eq!(saved, project);
+    assert_eq!(screen.notices().len(), 1);
+}
+
+#[test]
+fn making_the_free_chat_folder_does_not_hold_the_chat() {
+    // Making the folder can wait for the person (the Mac's Documents question); meanwhile Stop,
+    // switching and asking which chat is open must still work.
+    let rig = rig(TURN, &[]);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let chat = Chat::new(
+        HookServer::start(),
+        &rig.free_chat(),
+        rig.file.clone(),
+        rig.launch(),
+    )
+    .with_folder_maker(Arc::new(move |folder: &Path| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+        std::fs::create_dir_all(folder)
+    }))
+    .shared();
+    let screen = Arc::new(RecordingScreen::default());
+    let sender = {
+        let (chat, screen) = (chat.clone(), screen.clone());
+        std::thread::spawn(move || send(&chat, &screen, "שלום"))
+    };
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the folder is being made");
+    // The chat lock is free while the folder waits.
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    {
+        let chat = chat.clone();
+        std::thread::spawn(move || {
+            let id = chat.lock().unwrap().session_id();
+            let _ = done_tx.send(id);
+        });
+    }
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the chat was held while the folder was being made"
+    );
+    release_tx.send(()).unwrap();
+    sender.join().unwrap();
+    assert!(
+        wait_until(|| screen.texts().len() == 1),
+        "{:?}",
+        screen.all()
+    );
+}

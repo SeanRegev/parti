@@ -31,6 +31,9 @@ pub const SIGNED_OUT: &str = "צריך להתחבר שוב ל-Claude.";
 pub const LIMIT_REACHED: &str = "נגמרה המכסה לעכשיו. אפשר לנסות שוב כשהיא תתחדש.";
 /// Claude reported another error for the turn.
 pub const NO_ANSWER: &str = "Claude לא הצליח לענות. נסו לשלוח שוב.";
+/// A project's folder is not there (moved, renamed, or on a drive that is not connected).
+pub const PROJECT_FOLDER_MISSING: &str =
+    "לא מוצאים את תיקיית הפרויקט. אולי היא הועברה, או שהכונן לא מחובר.";
 /// Nothing has come back for a long time.
 pub const STILL_WAITING: &str = "Claude עדיין לא ענה. אפשר לחכות עוד, או לעצור ולשלוח שוב.";
 
@@ -106,6 +109,9 @@ pub trait Screen: Send + Sync + 'static {
 /// Makes the launch settings for each start. The app uses `Launch::for_app`.
 pub type LaunchFn = Arc<dyn Fn() -> Launch + Send + Sync>;
 
+/// Makes a folder (and its parents). The app uses `std::fs::create_dir_all`.
+pub type FolderMaker = Arc<dyn Fn(&std::path::Path) -> std::io::Result<()> + Send + Sync>;
+
 /// One turn in progress: when something last came back, and whether the person was told it
 /// is quiet.
 #[derive(Default)]
@@ -130,12 +136,15 @@ pub struct Chat {
     folder: PathBuf,
     session_id: Uuid,
     started: bool,
+    /// The free chat: its folder is made when needed. A project's folder is never made.
+    free: bool,
     session: Option<Session>,
     turn: Arc<Mutex<Turn>>,
     projects_file: PathBuf,
     launch: LaunchFn,
     silence: Duration,
     fallback: Option<PathBuf>,
+    make_folder: FolderMaker,
 }
 
 /// The chat, shared by the app's commands and the threads that follow each process.
@@ -154,13 +163,21 @@ impl Chat {
             folder: project.folder.clone(),
             session_id: project.session_id,
             started: project.started,
+            free: project.free,
             session: None,
             turn: Arc::default(),
             projects_file,
             launch,
             silence: SILENCE_LIMIT,
             fallback: None,
+            make_folder: Arc::new(|folder: &std::path::Path| std::fs::create_dir_all(folder)),
         }
+    }
+
+    /// Changes how folders are made (tests use one that waits).
+    pub fn with_folder_maker(mut self, make_folder: FolderMaker) -> Chat {
+        self.make_folder = make_folder;
+        self
     }
 
     /// Where `claude` works for this run when the chat's folder cannot be made (for example
@@ -211,6 +228,7 @@ impl Chat {
         self.folder = project.folder.clone();
         self.session_id = project.session_id;
         self.started = project.started;
+        self.free = project.free;
     }
 }
 
@@ -220,29 +238,73 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Sends one message. The first message (or the first after the process ended) starts `claude`;
 /// later ones continue the same conversation.
+///
+/// Before a start the chat's folder is checked without holding the chat: the free chat's folder
+/// is made (on a Mac that can wait for the person to answer the Documents question, and Stop,
+/// switching and the rest must still work meanwhile). A project whose folder is missing is not
+/// started at all, and its session is left as it is.
 pub fn send(chat: &SharedChat, screen: &Arc<dyn Screen>, text: &str) {
+    let (id, folder, free, fallback, make_folder) = {
+        let mut guard = lock(chat);
+        let id = guard.session_id;
+        let running =
+            guard.session.is_some() && guard.hooks.status(&id.to_string()) != Status::Exited;
+        if running {
+            *lock(&guard.turn) = Turn::waiting();
+            if let Some(session) = guard.session.as_mut() {
+                session.send(text);
+            }
+            return;
+        }
+        (
+            id,
+            guard.folder.clone(),
+            guard.free,
+            guard.fallback.clone(),
+            guard.make_folder.clone(),
+        )
+    };
+    let working = if free {
+        free_chat_working_folder(&folder, fallback.as_deref(), &make_folder)
+    } else if folder.is_dir() {
+        folder
+    } else {
+        screen.notice(PROJECT_FOLDER_MISSING);
+        return;
+    };
     let mut guard = lock(chat);
-    let id = guard.session_id.to_string();
-    let running = guard.session.is_some() && guard.hooks.status(&id) != Status::Exited;
+    if guard.session_id != id {
+        // Switched to another chat meanwhile: the message goes to the chat on screen now.
+        drop(guard);
+        return send(chat, screen, text);
+    }
+    let running = guard.session.is_some() && guard.hooks.status(&id.to_string()) != Status::Exited;
     if running {
+        // Another message started it meanwhile.
         *lock(&guard.turn) = Turn::waiting();
         if let Some(session) = guard.session.as_mut() {
             session.send(text);
         }
-    } else {
-        launch(chat, &mut guard, screen, text);
+        return;
     }
+    launch(chat, &mut guard, screen, text, working);
 }
 
-/// Starts `claude` for the chat's folder (resuming it if it has started) and sends the message.
+/// Starts `claude` in `folder` (resuming it if it has started) and sends the message.
 /// `started` is set only when Claude confirms the session (see `follow`).
-fn launch(chat: &SharedChat, guard: &mut Chat, screen: &Arc<dyn Screen>, text: &str) {
+fn launch(
+    chat: &SharedChat,
+    guard: &mut Chat,
+    screen: &Arc<dyn Screen>,
+    text: &str,
+    folder: PathBuf,
+) {
     guard.session = None;
     // Each process has its own turn record, so a process that ends late never touches the next.
     guard.turn = Arc::new(Mutex::new(Turn::waiting()));
     let resumed = guard.started;
     let options = SessionOptions {
-        folder: working_folder(&guard.folder, guard.fallback.as_deref()),
+        folder: folder.clone(),
         session_id: guard.session_id,
         resume: resumed,
     };
@@ -259,6 +321,7 @@ fn launch(chat: &SharedChat, guard: &mut Chat, screen: &Arc<dyn Screen>, text: &
         silence: guard.silence,
         file: guard.projects_file.clone(),
         text: text.to_string(),
+        folder,
         told: Cell::new(false),
         held: RefCell::new(None),
     };
@@ -267,15 +330,18 @@ fn launch(chat: &SharedChat, guard: &mut Chat, screen: &Arc<dyn Screen>, text: &
     guard.session = Some(session);
 }
 
-/// The folder `claude` works in: the chat's folder, made now if missing (the free chat's folder
-/// is made at its first message, never at start). If it cannot be made, the fallback, for this
-/// run only.
-pub fn working_folder(folder: &std::path::Path, fallback: Option<&std::path::Path>) -> PathBuf {
-    if std::fs::create_dir_all(folder).is_ok() {
+/// The free chat's working folder: its folder, made now if missing (never at start). If it cannot
+/// be made, the fallback, for this run only. Only the free chat: a project's folder is never made.
+fn free_chat_working_folder(
+    folder: &std::path::Path,
+    fallback: Option<&std::path::Path>,
+    make_folder: &FolderMaker,
+) -> PathBuf {
+    if make_folder(folder).is_ok() {
         return folder.to_path_buf();
     }
     match fallback {
-        Some(other) if std::fs::create_dir_all(other).is_ok() => other.to_path_buf(),
+        Some(other) if make_folder(other).is_ok() => other.to_path_buf(),
         _ => folder.to_path_buf(),
     }
 }
@@ -293,6 +359,8 @@ struct Follow {
     silence: Duration,
     file: PathBuf,
     text: String,
+    /// The folder this process works in (a fresh start after a missing session uses it again).
+    folder: PathBuf,
     /// A plain line about this process was shown, so its end adds no second one.
     told: Cell<bool>,
     /// Claude's error from a resume that has not started yet: whether it is a missing session
@@ -419,7 +487,13 @@ impl Follow {
                 if guard.session_id == self.id {
                     guard.session_id = fresh.session_id;
                     guard.started = false;
-                    launch(&self.chat, &mut guard, &self.screen, &self.text);
+                    launch(
+                        &self.chat,
+                        &mut guard,
+                        &self.screen,
+                        &self.text,
+                        self.folder.clone(),
+                    );
                 }
             }
             Ok(AfterClose::DidNotStart) | Err(_) => {
