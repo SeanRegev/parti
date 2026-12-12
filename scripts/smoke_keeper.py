@@ -1,6 +1,7 @@
 """Smoke test: the bundled Python runs `-m arch_apps_mcp.keeper status` and reports six apps.
 
-Usage: python scripts/smoke_keeper.py <path to the bundled python>
+Usage: python scripts/smoke_keeper.py [--arch x86_64] <path to the bundled python>
+(--arch runs it through `arch -<name>`, to try the Intel Python on an Apple silicon Mac.)
 """
 import json
 import subprocess
@@ -10,9 +11,14 @@ EXPECTED = 6
 
 
 def main() -> int:
-    python = sys.argv[1]
+    args = sys.argv[1:]
+    prefix = []
+    if args[:1] == ["--arch"]:
+        prefix = ["arch", "-" + args[1]]
+        args = args[2:]
+    python = args[0]
     out = subprocess.run(
-        [python, "-m", "arch_apps_mcp.keeper", "status"],
+        prefix + [python, "-m", "arch_apps_mcp.keeper", "status"],
         capture_output=True, text=True, timeout=120,
     )
     if out.returncode != 0:

@@ -47,6 +47,11 @@ echo "$TARGETS" | while read -r arch dir triple sum; do
   uv pip install --target "$site" --python-version 3.12 --no-deps "$BRIDGES"
 
   rm -rf "$out/include" "$out/lib/python3.12/test" "$out/lib/python3.12/idlelib" "$out/lib/python3.12/tkinter" "$out/lib/tcl"* "$out/lib/tk"* "$out/lib/itcl"* 2>/dev/null || true
+  # Ad-hoc sign every Mach-O (python3, dylibs, .so): the wheels and the downloads are signed for
+  # someone else or not at all, and macOS refuses to load a changed one.
+  find "$out" -type f | while read -r f; do
+    if file -b "$f" | grep -q "Mach-O"; then codesign --force -s - "$f"; fi
+  done
   find "$out" -type d -name __pycache__ -prune -exec rm -rf {} +
 done
 
